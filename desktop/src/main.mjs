@@ -1,0 +1,299 @@
+// Framework Distiller — Windows desktop shell (Electron).
+// Runs the app's own Express server (server.mjs, bundled from server.ts) inside this
+// process, bound to 127.0.0.1 on a fixed port so the browser storage origin stays the
+// same between launches (the library lives in IndexedDB/localStorage for that origin).
+import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, shell } from 'electron';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const HOST = '127.0.0.1';
+const PORT = 47831;
+const ORIGIN = `http://${HOST}:${PORT}`;
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+let mainWindow = null;
+let keyWindow = null;
+
+// ---------- settings (Gemini key stored encrypted with Windows DPAPI via safeStorage) ----------
+const configPath = () => path.join(app.getPath('userData'), 'config.json');
+
+function readConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeConfig(cfg) {
+  fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+  fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), 'utf8');
+}
+
+const PROVIDERS = ['gemini', 'anthropic', 'openai'];
+const ENV_KEY = { gemini: 'GEMINI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY' };
+
+function encrypt(value) {
+  return safeStorage.isEncryptionAvailable()
+    ? { v: safeStorage.encryptString(value).toString('base64'), enc: true }
+    : { v: value, enc: false };
+}
+
+function decrypt(entry) {
+  if (!entry || !entry.v) return '';
+  try {
+    if (entry.enc) return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(entry.v, 'base64')) : '';
+    return entry.v;
+  } catch {
+    return '';
+  }
+}
+
+/** Pushes saved provider settings into the environment the local server reads. */
+function applySettingsToEnv() {
+  const cfg = readConfig();
+  process.env.AI_PROVIDER = PROVIDERS.includes(cfg.provider) ? cfg.provider : 'gemini';
+  for (const p of PROVIDERS) {
+    const key = decrypt(cfg.keys?.[p]);
+    if (key) process.env[ENV_KEY[p]] = key;
+  }
+  if (cfg.models?.anthropic) process.env.ANTHROPIC_MODEL = cfg.models.anthropic;
+  if (cfg.models?.openai) process.env.OPENAI_MODEL = cfg.models.openai;
+}
+
+function settingsStatus() {
+  const cfg = readConfig();
+  const hasKey = {};
+  for (const p of PROVIDERS) hasKey[p] = Boolean(process.env[ENV_KEY[p]]);
+  return {
+    provider: PROVIDERS.includes(cfg.provider) ? cfg.provider : 'gemini',
+    hasKey,
+    models: { anthropic: cfg.models?.anthropic || '', openai: cfg.models?.openai || '' },
+  };
+}
+
+function saveSettings(input) {
+  const cfg = readConfig();
+  cfg.keys = cfg.keys || {};
+  cfg.models = cfg.models || {};
+  if (PROVIDERS.includes(input?.provider)) cfg.provider = input.provider;
+  for (const p of PROVIDERS) {
+    const k = typeof input?.keys?.[p] === 'string' ? input.keys[p].trim() : '';
+    if (k) cfg.keys[p] = encrypt(k);
+  }
+  for (const p of Array.isArray(input?.clear) ? input.clear : []) {
+    if (PROVIDERS.includes(p)) delete cfg.keys[p];
+  }
+  for (const p of ['anthropic', 'openai']) {
+    if (typeof input?.models?.[p] === 'string') cfg.models[p] = input.models[p].trim();
+  }
+  cfg.keyPromptSeen = true;
+  writeConfig(cfg);
+}
+
+function anyKeySaved() {
+  return PROVIDERS.some((p) => Boolean(process.env[ENV_KEY[p]]));
+}
+
+// ---------- local server ----------
+function portIsFree(port) {
+  return new Promise((resolve) => {
+    const tester = net
+      .createServer()
+      .once('error', () => resolve(false))
+      .once('listening', () => tester.close(() => resolve(true)))
+      .listen(port, HOST);
+  });
+}
+
+async function waitForHealth(timeoutMs = 20000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${ORIGIN}/api/health`, { cache: 'no-store' });
+      if (res.ok) return true;
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+async function startServer() {
+  if (!(await portIsFree(PORT))) {
+    dialog.showErrorBox(
+      'Framework Distiller',
+      `Port ${PORT} on this PC is already in use by another program, so the app's local engine can't start. Close that program and open Framework Distiller again.`
+    );
+    app.quit();
+    return false;
+  }
+  process.env.NODE_ENV = 'production';
+  process.env.HOST = HOST;
+  process.env.PORT = String(PORT);
+  applySettingsToEnv();
+  await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
+  const up = await waitForHealth();
+  if (!up) {
+    dialog.showErrorBox('Framework Distiller', 'The local engine did not start. Try opening the app again.');
+    app.quit();
+    return false;
+  }
+  return true;
+}
+
+// ---------- windows ----------
+function openKeyWindow() {
+  if (keyWindow) {
+    keyWindow.focus();
+    return;
+  }
+  keyWindow = new BrowserWindow({
+    width: 520,
+    height: 640,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    parent: mainWindow ?? undefined,
+    modal: Boolean(mainWindow),
+    title: 'AI provider & API keys',
+    backgroundColor: '#0b0f14',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  keyWindow.loadFile(path.join(__dirname, 'key.html'));
+  keyWindow.on('closed', () => {
+    keyWindow = null;
+  });
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'Framework Distiller',
+    backgroundColor: '#0b0f14',
+    icon: path.join(__dirname, 'icon.png'),
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && !url.startsWith(ORIGIN)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(ORIGIN)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    }
+  });
+
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+  mainWindow.loadURL(`${ORIGIN}/`);
+}
+
+function buildMenu() {
+  const template = [
+    {
+      label: 'File',
+      submenu: [
+        { label: 'AI provider & API keys…', click: () => openKeyWindow() },
+        { type: 'separator' },
+        { label: 'Open data folder', click: () => shell.openPath(app.getPath('userData')) },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'toggleDevTools' },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'About Framework Distiller',
+          click: () =>
+            dialog.showMessageBox({
+              type: 'info',
+              title: 'Framework Distiller',
+              message: `Framework Distiller ${app.getVersion()}`,
+              detail:
+                'Your library is stored on this PC. AI features use your own Gemini, Claude or ChatGPT API key (File > AI provider & API keys…). Offline features work without a key.',
+            }),
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---------- IPC for the key window ----------
+ipcMain.handle('key:status', () => settingsStatus());
+ipcMain.handle('key:save', (_e, input) => {
+  saveSettings(input);
+  // The server caches AI clients, so restart cleanly to apply the new settings everywhere.
+  app.relaunch();
+  app.exit(0);
+});
+ipcMain.handle('key:skip', () => {
+  const cfg = readConfig();
+  cfg.keyPromptSeen = true;
+  writeConfig(cfg);
+  keyWindow?.close();
+});
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
+app.whenReady().then(async () => {
+  buildMenu();
+  const ok = await startServer();
+  if (!ok) return;
+  createMainWindow();
+  const cfg = readConfig();
+  if (!anyKeySaved() && !cfg.keyPromptSeen) {
+    mainWindow.once('ready-to-show', () => openKeyWindow());
+  }
+});
+
+app.on('window-all-closed', () => {
+  app.quit();
+});

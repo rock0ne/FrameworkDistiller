@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+dist-android/
+dev-dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+android/local.properties
+android/.gradle/
+android/app/src/main/assets/public/
+desktop/app/
+desktop/release/
+# Kokoro offline voice files (444 MB) are too big for git; see public/kokoro/README.md
+public/kokoro/*
+!public/kokoro/README.md

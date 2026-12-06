@@ -1,0 +1,6 @@
+{
+  "name": "Framework Distiller",
+  "description": "Offline-first cybersecurity and technical mastery studio with multi-format document distillation, automated knowledge graphs, deep processing workflows, spaced repetition flashcards, and quizzes.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

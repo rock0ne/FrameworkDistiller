@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Framework Distiller</string>
+    <string name="title_activity_main">Framework Distiller</string>
+    <string name="package_name">uk.cybertecpro.frameworkdistiller</string>
+    <string name="custom_url_scheme">uk.cybertecpro.frameworkdistiller</string>
+</resources>

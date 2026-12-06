@@ -1,0 +1,38 @@
+{
+  "name": "framework-distiller-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Windows packaging for Framework Distiller",
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "uk.cybertecpro.frameworkdistiller",
+    "productName": "Framework Distiller",
+    "directories": {
+      "app": "app",
+      "output": "release"
+    },
+    "files": ["**/*"],
+    "asar": true,
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "app/icon.png"
+    },
+    "portable": {
+      "artifactName": "FrameworkDistiller-Portable-${version}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "FrameworkDistiller-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Framework Distiller"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "appId": "uk.cybertecpro.frameworkdistiller",
+  "appName": "Framework Distiller",
+  "webDir": "dist-android",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0b0f14"
+  }
+}

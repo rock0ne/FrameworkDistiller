@@ -1,0 +1,48 @@
+// Android (Capacitor) build of Framework Distiller.
+// Same React app as vite.config.ts, but: no service worker, and server.ts runs inside
+// the WebView through mobile/bootstrap.ts with small stand-ins for Node modules.
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+import { defineConfig } from 'vite';
+
+const shim = (f: string) => path.resolve(__dirname, 'mobile/shims', f);
+
+export default defineConfig({
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'android-entry',
+      transformIndexHtml: {
+        order: 'pre',
+        handler: (html: string) => html.replace('/src/main.tsx', '/mobile/bootstrap.ts'),
+      },
+    },
+  ],
+  resolve: {
+    alias: [
+      { find: /^virtual:pwa-register$/, replacement: shim('pwa-register.ts') },
+      { find: /^express$/, replacement: shim('express.ts') },
+      { find: /^multer$/, replacement: shim('multer.ts') },
+      { find: /^dotenv\/config$/, replacement: shim('dotenv.ts') },
+      { find: /^(node:)?http$/, replacement: shim('http.ts') },
+      { find: /^(node:)?fs$/, replacement: shim('fs.ts') },
+      { find: /^(node:)?path$/, replacement: shim('path.ts') },
+      { find: /^(node:)?url$/, replacement: shim('url.ts') },
+      { find: /^(node:)?crypto$/, replacement: shim('crypto.ts') },
+      { find: /^mammoth$/, replacement: path.resolve(__dirname, 'node_modules/mammoth/mammoth.browser.js') },
+      { find: '@', replacement: path.resolve(__dirname, '.') },
+    ],
+  },
+  worker: { format: 'es' },
+  define: {
+    'process.env.DISABLE_HMR': '"true"',
+  },
+  build: {
+    outDir: 'dist-android',
+    emptyOutDir: true,
+    target: 'es2022',
+    chunkSizeWarningLimit: 8000,
+  },
+});
