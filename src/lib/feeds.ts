@@ -22,6 +22,19 @@ export interface FeedItem {
   publishedAt: number;
   firstSeenAt: number;
   read?: boolean;
+  /** Saved TL;DR for this item (1.0.4). */
+  tldr?: FeedTldr;
+}
+
+export interface FeedTldr {
+  lines: string[];
+  /** 'ai' = written by the chosen AI provider from the text; 'offline' = the article's own sentences, picked on this device. */
+  by: 'ai' | 'offline';
+  /** 'article' = from the fetched article page; 'feed' = from the short text in the feed. */
+  source: 'article' | 'feed';
+  at: number;
+  /** Why the AI was not used, when it was asked for. */
+  note?: string;
 }
 
 export interface FeedSettings {
@@ -102,13 +115,20 @@ const headerValue = (headers: Record<string, string> | undefined, name: string) 
  * followed by hand, and the response is refused above 5 MB. Android has no DNS API in the
  * WebView, so host names are checked by name and IP literal only.
  */
-export async function fetchFeedNative(url: string, http: NativeHttp): Promise<string> {
+export async function fetchFeedNative(
+  url: string,
+  http: NativeHttp,
+  opts: { accept?: string; label?: string } = {}
+): Promise<string> {
+  // The same guarded fetch serves article pages for feed TL;DRs (1.0.4); only the Accept
+  // header and the name used in error messages differ.
+  const what = opts.label ?? 'The feed';
   let current = new URL(url);
   for (let hop = 0; ; hop++) {
     await assertPublicUrl(current);
     const res = await http.get({
       url: current.href,
-      headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+      headers: { Accept: opts.accept ?? 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
       responseType: 'text',
       connectTimeout: 15000,
       readTimeout: 20000,
@@ -116,17 +136,17 @@ export async function fetchFeedNative(url: string, http: NativeHttp): Promise<st
     });
     if (res.status >= 300 && res.status < 400) {
       const location = headerValue(res.headers, 'location');
-      if (!location) throw new Error(`Feed returned HTTP ${res.status} without a new address.`);
-      if (hop >= FEED_MAX_REDIRECTS) throw new OutboundFetchError('The feed redirected too many times.', 'too_many_redirects');
+      if (!location) throw new Error(`${what} returned HTTP ${res.status} without a new address.`);
+      if (hop >= FEED_MAX_REDIRECTS) throw new OutboundFetchError(`${what} redirected too many times.`, 'too_many_redirects');
       current = new URL(location, current);
       continue;
     }
-    if (res.status < 200 || res.status >= 300) throw new Error(`Feed returned HTTP ${res.status}.`);
+    if (res.status < 200 || res.status >= 300) throw new Error(`${what} returned HTTP ${res.status}.`);
     const declared = Number(headerValue(res.headers, 'content-length') || '0');
-    if (declared > FEED_MAX_BYTES) throw new OutboundFetchError('The feed is larger than 5 MB.', 'too_large');
+    if (declared > FEED_MAX_BYTES) throw new OutboundFetchError(`${what} is larger than 5 MB.`, 'too_large');
     const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
     if (new TextEncoder().encode(text).length > FEED_MAX_BYTES) {
-      throw new OutboundFetchError('The feed is larger than 5 MB.', 'too_large');
+      throw new OutboundFetchError(`${what} is larger than 5 MB.`, 'too_large');
     }
     return text;
   }
@@ -253,7 +273,7 @@ export function mergeFeedResults(
     for (const item of r.items ?? []) {
       const prev = known.get(item.id);
       if (prev) {
-        known.set(item.id, { ...item, firstSeenAt: prev.firstSeenAt, read: prev.read });
+        known.set(item.id, { ...item, firstSeenAt: prev.firstSeenAt, read: prev.read, tldr: prev.tldr });
       } else {
         known.set(item.id, item);
         // A feed's first load is not "new"; only later arrivals are announced.

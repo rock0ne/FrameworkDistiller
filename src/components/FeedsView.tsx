@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { AlertCircle, ExternalLink, Loader2, Plus, RefreshCw, Rss, Trash2 } from 'lucide-react';
+import { AlertCircle, ExternalLink, Loader2, Plus, RefreshCw, Rss, Sparkles, Trash2 } from 'lucide-react';
+import { buildFeedTldr } from '../lib/feedTldr';
+import { loadAppSettings, saveAppSettings } from '../lib/appSettings';
+import type { FeedTldrMode } from '../lib/appSettings';
 import {
   SUGGESTED_FEEDS,
   loadFeedItems,
@@ -13,7 +16,7 @@ import {
   saveFeedSettings,
   saveFeedSources,
 } from '../lib/feeds';
-import type { FeedItem, FeedSettings, FeedSource } from '../lib/feeds';
+import type { FeedItem, FeedSettings, FeedSource, FeedTldr } from '../lib/feeds';
 import { ListenButton } from './ListenButton';
 import { requestNotifyPermission } from '../lib/osNotify';
 
@@ -28,7 +31,20 @@ export interface SecurityFeeds {
   removeFeed: (id: string) => void;
   markRead: (id: string, read?: boolean) => void;
   markAllRead: () => void;
+  setTldr: (id: string, tldr: FeedTldr | undefined) => void;
   updateSettings: (s: FeedSettings) => void;
+}
+
+/** What Listen reads for one item: its TL;DR when there is one, else the feed summary. */
+export function feedItemSpeech(item: Pick<FeedItem, 'title' | 'summary' | 'tldr'>): string {
+  if (item.tldr?.lines.length) return `${item.title}.\nT L D R.\n${item.tldr.lines.join('\n')}`;
+  return `${item.title}.\n${item.summary}`;
+}
+
+export function tldrLabel(t: FeedTldr): string {
+  const by = t.by === 'ai' ? 'written by AI' : "on this device, the article's own sentences";
+  const from = t.source === 'article' ? 'from the article' : "from the feed's summary";
+  return `TL;DR · ${by}, ${from}`;
 }
 
 /** Feed state for the whole app, so feeds keep refreshing (and notifying) on any screen. */
@@ -134,6 +150,7 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     removeFeed,
     markRead: (id, read = true) => setItemsAndSave((prev) => prev.map((i) => (i.id === id ? { ...i, read } : i))),
     markAllRead: () => setItemsAndSave((prev) => prev.map((i) => ({ ...i, read: true }))),
+    setTldr: (id, tldr) => setItemsAndSave((prev) => prev.map((i) => (i.id === id ? { ...i, tldr } : i))),
     updateSettings: (s) => {
       setSettings(s);
       saveFeedSettings(s);
@@ -165,6 +182,22 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
   const [filterFeed, setFilterFeed] = useState<string>('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showSources, setShowSources] = useState(false);
+  const [tldrMode, setTldrModeState] = useState<FeedTldrMode>(() => loadAppSettings().feedTldrMode);
+  const [tldrBusy, setTldrBusy] = useState<Record<string, boolean>>({});
+  const setTldrMode = (mode: FeedTldrMode) => {
+    setTldrModeState(mode);
+    saveAppSettings({ ...loadAppSettings(), feedTldrMode: mode });
+  };
+  const makeTldr = async (item: FeedItem) => {
+    setTldrBusy((b) => ({ ...b, [item.id]: true }));
+    try {
+      const tldr = await buildFeedTldr(item, loadAppSettings().feedTldrMode, { online: isOnline });
+      feeds.setTldr(item.id, tldr);
+      feeds.markRead(item.id);
+    } finally {
+      setTldrBusy((b) => ({ ...b, [item.id]: false }));
+    }
+  };
 
   const visible = useMemo(
     () =>
@@ -189,7 +222,7 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
   const headlines = () =>
     visible
       .slice(0, 10)
-      .map((i) => `${i.title}. From ${i.feedTitle}. ${i.summary}`)
+      .map((i) => `${i.title}. From ${i.feedTitle}. ${i.tldr?.lines.length ? i.tldr.lines.join(' ') : i.summary}`)
       .join('\n');
 
   const followed = new Set(feeds.sources.map((s) => s.url));
@@ -310,6 +343,17 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
               />
               Notify me about new items
             </label>
+            <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              TL;DR
+              <select
+                value={tldrMode}
+                onChange={(e) => setTldrMode(e.target.value === 'offline' ? 'offline' : 'ai')}
+                className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C1016] px-1.5 py-1"
+              >
+                <option value="ai">AI (falls back to this device)</option>
+                <option value="offline">This device only</option>
+              </select>
+            </label>
           </div>
           {showSources && (
             <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
@@ -388,14 +432,45 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
                     <span>{timeAgo(item.publishedAt)}</span>
                   </div>
                   <h3 className="text-[15px] font-semibold leading-snug text-slate-900 dark:text-slate-100">{item.title}</h3>
-                  {item.summary && (
+                  {item.summary && !item.tldr && (
                     <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{item.summary}</p>
+                  )}
+                  {item.tldr && (
+                    <div className="rounded-lg border border-violet-200 dark:border-violet-900/60 bg-violet-50/60 dark:bg-violet-950/20 p-3 space-y-1.5">
+                      <div data-no-speak className="text-[11px] font-medium text-violet-700 dark:text-violet-300">{tldrLabel(item.tldr)}</div>
+                      <ul className="list-disc pl-5 space-y-1 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                        {item.tldr.lines.map((l, n) => (
+                          <li key={n}>{l}</li>
+                        ))}
+                      </ul>
+                      {item.tldr.note && (
+                        <div data-no-speak className="text-[11px] text-slate-500 dark:text-slate-400">{item.tldr.note}</div>
+                      )}
+                    </div>
                   )}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <ListenButton text={() => {
                       feeds.markRead(item.id);
-                      return `${item.title}.\n${item.summary}`;
+                      return feedItemSpeech(item);
                     }} />
+                    <button
+                      type="button"
+                      onClick={() => void makeTldr(item)}
+                      disabled={!!tldrBusy[item.id]}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-violet-500 disabled:opacity-60"
+                    >
+                      {tldrBusy[item.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                      {tldrBusy[item.id] ? 'Making TL;DR…' : item.tldr ? 'Redo TL;DR' : 'TL;DR'}
+                    </button>
+                    {item.tldr && (
+                      <button
+                        type="button"
+                        onClick={() => feeds.setTldr(item.id, undefined)}
+                        className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                      >
+                        Show summary
+                      </button>
+                    )}
                     {item.link && (
                       <button
                         type="button"

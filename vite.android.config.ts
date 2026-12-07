@@ -3,8 +3,12 @@
 // the WebView through mobile/bootstrap.ts with small stand-ins for Node modules.
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
+
+// The app version shown in Settings comes from the desktop package (kept in step with Android).
+const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'desktop/package.json'), 'utf8')).version;
 
 const shim = (f: string) => path.resolve(__dirname, 'mobile/shims', f);
 
@@ -39,6 +43,7 @@ export default defineConfig({
   worker: { format: 'es' },
   define: {
     'process.env.DISABLE_HMR': '"true"',
+    __APP_VERSION__: JSON.stringify(appVersion),
   },
   build: {
     outDir: 'dist-android',

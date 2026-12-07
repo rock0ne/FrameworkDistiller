@@ -147,7 +147,7 @@ function showKeyPrompt(reason?: string) {
           <button id="fd-key-save" style="flex:1;padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-weight:600;font-size:14px">Save</button>
           <button id="fd-key-skip" style="padding:10px 14px;border:0;border-radius:9px;background:#1e293b;color:#cbd5e1;font-weight:600;font-size:14px">Not now</button>
         </div>
-        <div style="font-size:11px;color:#64748b;margin-top:10px;line-height:1.45">Keys are stored only on this phone, encrypted with the Android Keystore. The offline Kokoro voices need no key; Gemini and ChatGPT voices use those keys, and voice transcription uses Gemini. Change these any time with the key button in the bottom-left corner.</div>
+        <div style="font-size:11px;color:#64748b;margin-top:10px;line-height:1.45">Keys are stored only on this phone, encrypted with the Android Keystore. The offline Kokoro voices need no key; Gemini and ChatGPT voices use those keys, and voice transcription uses Gemini. Change these any time in Settings &gt; AI provider &amp; API keys.</div>
       </div>
     </div>`;
   document.body.appendChild(wrap);
@@ -210,16 +210,9 @@ function showKeyPrompt(reason?: string) {
   };
 }
 
-function addKeyButton() {
-  const b = document.createElement('button');
-  b.id = 'fd-key-button';
-  b.setAttribute('aria-label', 'AI provider and API keys');
-  b.textContent = '🔑';
-  b.style.cssText =
-    'position:fixed;left:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:2147483646;width:34px;height:34px;border-radius:50%;border:1px solid #334155;background:rgba(15,23,42,.85);font-size:15px;line-height:1;opacity:.75;padding:0';
-  b.onclick = () => showKeyPrompt();
-  document.body.appendChild(b);
-}
+// The key settings open from the app's Settings page (1.0.4). The floating key button that
+// used to sit in the bottom-left corner covered the Dashboard icon in the bottom bar.
+(globalThis as any).fdOpenKeySettings = () => showKeyPrompt();
 
 // ---------- fetch routing ----------
 const realFetch = window.fetch.bind(window);
@@ -269,7 +262,8 @@ window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise
   const ct = res.headers['content-type'] || '';
   // Read-aloud asks /api/tts for a Gemini studio voice and falls back to the on-device voice
   // when there is no Gemini key, so a missing key there is not worth interrupting the reader.
-  const quietKeyErrors = url.pathname === '/api/tts';
+  // A feed TL;DR falls back to an on-device summary, so it does not interrupt either.
+  const quietKeyErrors = url.pathname === '/api/tts' || url.pathname === '/api/feed/tldr';
   if (
     !quietKeyErrors &&
     ct.includes('json') &&
@@ -278,7 +272,7 @@ window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise
   ) {
     try {
       const parsed = JSON.parse(body);
-      parsed.error = `Add or check your ${LABEL[currentProvider()]} API key (key button, bottom-left).`;
+      parsed.error = `Add or check your ${LABEL[currentProvider()]} API key (Settings > AI provider & API keys).`;
       body = JSON.stringify(parsed);
     } catch {
       /* keep original */
@@ -294,7 +288,6 @@ window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise
 // ---------- start the app ----------
 await import('../src/main.tsx');
 
-addKeyButton();
 if (!anyKey() && !localStorage.getItem(LS.seen)) {
   showKeyPrompt();
 }

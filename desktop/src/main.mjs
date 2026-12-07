@@ -213,6 +213,7 @@ function createMainWindow() {
     icon: path.join(__dirname, 'icon.png'),
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'app-preload.cjs'),
       contextIsolation: true,
       sandbox: true,
     },
@@ -287,6 +288,7 @@ function buildMenu() {
 
 // ---------- IPC for the key window ----------
 ipcMain.handle('key:status', () => settingsStatus());
+ipcMain.handle('key:open', () => openKeyWindow());
 ipcMain.handle('key:save', (_e, input) => {
   saveSettings(input);
   // The server caches AI clients, so restart cleanly to apply the new settings everywhere.

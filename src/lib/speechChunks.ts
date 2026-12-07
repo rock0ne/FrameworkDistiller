@@ -34,6 +34,19 @@ export function chunkForSpeech(text: string, max = 320): string[] {
   return out;
 }
 
+/**
+ * Chunks for the Listen buttons. The first chunk is kept short (about one sentence) so the
+ * first audio is ready quickly; later chunks are longer and are prepared while earlier ones
+ * play. Nothing is dropped (1.0.4: Listen took too long to start).
+ */
+export const LISTEN_FIRST_CHUNK = 160;
+export const LISTEN_CHUNK = 400;
+export function chunksForListening(text: string): string[] {
+  const parts = chunkForSpeech(text, LISTEN_CHUNK);
+  if (parts.length === 0) return parts;
+  return [...chunkForSpeech(parts[0], LISTEN_FIRST_CHUNK), ...parts.slice(1)];
+}
+
 // One thing speaks at a time: the document reader and the Listen buttons each register a
 // stop function, and starting one stops the other.
 type StopFn = () => void;

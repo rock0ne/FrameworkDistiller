@@ -5,6 +5,7 @@ import {
   Bell,
   BookOpen,
   Brain,
+  Ellipsis,
   FileText,
   HelpCircle,
   Info,
@@ -68,8 +69,17 @@ import type { OsNotifyPermission } from './lib/osNotify';
 import { FeedsView, useSecurityFeeds } from './components/FeedsView';
 import { SelectionListen } from './components/ListenButton';
 import { loadFeedSettings } from './lib/feeds';
+import { SettingsView } from './components/SettingsView';
+import { FaqView } from './components/FaqView';
+import { PAGE_META, pageMeta } from './components/navMeta';
+import { MoreSheet } from './components/MoreSheet';
+import { loadPins, prunePins, savePins } from './lib/navPins';
+import type { PageId, PinId } from './lib/navPins';
+import { loadAppSettings } from './lib/appSettings';
+import { loadReaderPreferences } from './lib/readerEngine';
+import { kokoroWarm } from './lib/kokoro/kokoroClient';
 
-type MainView = 'dashboard' | 'documents' | 'graph' | 'recall' | 'quizzes' | 'feeds';
+type MainView = PageId;
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -134,6 +144,12 @@ export default function App() {
   const [ingestInitialTab, setIngestInitialTab] = useState<IngestTab>('file');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [sidebarFilter, setSidebarFilter] = useState('');
+  const [pins, setPinsState] = useState<PinId[]>(loadPins);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const setPins = useCallback((next: PinId[]) => {
+    setPinsState(next);
+    savePins(next);
+  }, []);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -146,6 +162,24 @@ export default function App() {
       localStorage.setItem('fd_theme', 'light');
     }
   }, [darkMode]);
+
+  // Drop bottom-bar pins for documents that were removed.
+  useEffect(() => {
+    if (!hydrated) return;
+    const next = prunePins(pins, documents.map((d) => d.id));
+    if (next.length !== pins.length) setPins(next);
+  }, [hydrated, documents, pins, setPins]);
+
+  // Load the offline voice in the background shortly after start, so the first Listen is quicker.
+  useEffect(() => {
+    if (!hydrated || !loadAppSettings().voiceWarmup) return;
+    const prefs = loadReaderPreferences();
+    if (prefs.engine !== 'studio' || !prefs.studioVoice.startsWith('kokoro:')) return;
+    const t = window.setTimeout(() => {
+      void kokoroWarm().catch(() => undefined);
+    }, 3000);
+    return () => window.clearTimeout(t);
+  }, [hydrated]);
 
   // Hydrate offline IndexedDB on startup (fallback to curated NIST seed library & backfill newly added schema fields)
   useEffect(() => {
@@ -766,14 +800,21 @@ export default function App() {
     setActiveDocId(parsed.documents[0]?.id ?? '');
   };
 
-  const navItems: Array<{ id: MainView; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dash', icon: LayoutDashboard },
-    { id: 'documents', label: 'Documents', shortLabel: 'Docs', icon: BookOpen },
-    { id: 'graph', label: 'Knowledge Map', shortLabel: 'Map', icon: Network },
-    { id: 'recall', label: 'Recall', shortLabel: 'Recall', icon: Brain },
-    { id: 'quizzes', label: 'Quizzes', shortLabel: 'Quiz', icon: HelpCircle },
-    { id: 'feeds', label: 'Feeds', shortLabel: 'Feeds', icon: Rss },
-  ];
+  // Top bar on wider screens: the study pages. Settings and FAQ sit in the side bar footer.
+  const navItems = PAGE_META.filter((p) => p.id !== 'settings' && p.id !== 'faq');
+
+  const goToPage = (id: PageId) => {
+    if (id === 'graph') setGraphScopeDocId('all');
+    if (id === 'recall') setRecallScopeDocId('all');
+    if (id === 'quizzes') setQuizScopeDocId('all');
+    setView(id);
+  };
+  const openDocument = (docId: string) => {
+    setActiveDocId(docId);
+    setJumpSectionRef(undefined);
+    setJumpDocTab(undefined);
+    setView('documents');
+  };
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
@@ -917,6 +958,28 @@ export default function App() {
           </span>
         </button>
         <PWAInstallButton />
+        {(['settings', 'faq'] as const).map((id) => {
+          const meta = pageMeta(id);
+          const Icon = meta.icon;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setView(id);
+                setMobileDrawerOpen(false);
+              }}
+              className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                view === id
+                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {meta.label}
+            </button>
+          );
+        })}
         <button
           type="button"
           onClick={() => setDarkMode((d) => !d)}
@@ -930,7 +993,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9FB] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F8F9FB] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F141B]/95 backdrop-blur px-4 sm:px-6 flex items-center justify-between gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
@@ -963,12 +1026,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === 'graph') setGraphScopeDocId('all');
-                  if (item.id === 'recall') setRecallScopeDocId('all');
-                  if (item.id === 'quizzes') setQuizScopeDocId('all');
-                  setView(item.id);
-                }}
+                onClick={() => goToPage(item.id)}
                 className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'border-blue-600 text-slate-900 dark:text-slate-100'
@@ -1040,6 +1098,18 @@ export default function App() {
             </div>
           ) : view === 'feeds' ? (
             <FeedsView feeds={securityFeeds} isOnline={isOnline} />
+          ) : view === 'settings' ? (
+            <SettingsView
+              pins={pins}
+              onPinsChange={setPins}
+              documents={documents}
+              darkMode={darkMode}
+              onDarkModeChange={setDarkMode}
+              feeds={securityFeeds}
+              onOpenFaq={() => setView('faq')}
+            />
+          ) : view === 'faq' ? (
+            <FaqView />
           ) : view === 'documents' ? (
             activeDocument ? (
               <DocumentWorkbench
@@ -1362,28 +1432,60 @@ export default function App() {
       {/* Android / Mobile Bottom Thumb Navigation (<= 56px, touches >= 44px) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F141B]/95 backdrop-blur grid grid-cols-6"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F141B]/95 backdrop-blur flex"
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = view === item.id;
+        {pins.map((id) => {
+          const isDoc = id.startsWith('doc:');
+          const doc = isDoc ? documents.find((d) => d.id === id.slice(4)) : undefined;
+          if (isDoc && !doc) return null;
+          const meta = isDoc ? null : pageMeta(id.slice(5) as PageId);
+          const Icon = meta ? meta.icon : BookOpen;
+          const label = doc ? doc.shortCode : meta!.shortLabel;
+          const active = doc
+            ? view === 'documents' && activeDocument?.id === doc.id
+            : view === meta!.id && !(meta!.id === 'documents' && pins.includes(`doc:${activeDocument?.id ?? ''}`));
           return (
             <button
-              key={item.id}
+              key={id}
               type="button"
-              onClick={() => setView(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                active
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-500 dark:text-slate-400'
+              onClick={() => (doc ? openDocument(doc.id) : goToPage(meta!.id))}
+              title={doc ? doc.title : meta!.label}
+              className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-medium transition-colors ${
+                active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span>{item.shortLabel}</span>
+              <span className="max-w-full truncate">{label}</span>
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          aria-haspopup="dialog"
+          className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            moreOpen ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Ellipsis className="w-4 h-4" />
+          <span>More</span>
+        </button>
       </nav>
+      <MoreSheet
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        pins={pins}
+        onPinsChange={setPins}
+        documents={documents}
+        onOpenPage={(id) => {
+          goToPage(id);
+          setMoreOpen(false);
+        }}
+        onOpenDocument={(docId) => {
+          openDocument(docId);
+          setMoreOpen(false);
+        }}
+      />
 
       {/* Modals & Offline Banner */}
       <CommandSearchModal

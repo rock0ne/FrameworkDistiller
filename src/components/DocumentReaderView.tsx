@@ -621,7 +621,17 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
           if (useStudio) {
             setStatus('buffering');
 
-            // Prefetch next 2 speakable sentences in background for seamless flow
+            // Ask for the sentence being read FIRST; the on-device voice handles one request
+            // at a time, so prefetches queued ahead of it used to delay it (1.0.4).
+            const firstPart = fetchStudioTtsBlob(
+              parts[0],
+              currentPrefs.studioVoice,
+              currentPrefs.studioStyle,
+              abortController.signal
+            );
+            firstPart.catch(() => undefined);
+
+            // Then prefetch the next 2 speakable sentences in the background.
             let prefetched = 0;
             for (let look = ord + 1; look <= endOrd && prefetched < 2; look++) {
               const nextSent = index.sentences[look];
@@ -633,24 +643,27 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
                 void fetchStudioTtsBlob(
                   chunkForSpeech(nextSpoken, 600)[0] ?? nextSpoken.slice(0, 600),
                   currentPrefs.studioVoice,
-                  currentPrefs.studioStyle
+                  currentPrefs.studioStyle,
+                  abortController.signal
                 ).catch(() => undefined);
                 prefetched += 1;
               }
             }
 
             for (let p = 0; p < parts.length; p++) {
+              const request =
+                p === 0
+                  ? firstPart
+                  : fetchStudioTtsBlob(parts[p], currentPrefs.studioVoice, currentPrefs.studioStyle, abortController.signal);
               if (p + 1 < parts.length) {
-                void fetchStudioTtsBlob(parts[p + 1], currentPrefs.studioVoice, currentPrefs.studioStyle).catch(
-                  () => undefined
-                );
+                void fetchStudioTtsBlob(
+                  parts[p + 1],
+                  currentPrefs.studioVoice,
+                  currentPrefs.studioStyle,
+                  abortController.signal
+                ).catch(() => undefined);
               }
-              const blob = await fetchStudioTtsBlob(
-                parts[p],
-                currentPrefs.studioVoice,
-                currentPrefs.studioStyle,
-                abortController.signal
-              );
+              const blob = await request;
               if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
 
               setStatus('playing');

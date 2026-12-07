@@ -1,0 +1,64 @@
+// FAQ page (1.0.4): short answers to the questions that come up when using the app.
+import React from 'react';
+import { CircleHelp } from 'lucide-react';
+
+export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
+  {
+    q: 'Do I need an AI key?',
+    a: 'No. Without a key, documents are read, cleaned and turned into a digest on this device, and the offline voice reads aloud. A Gemini, Claude or ChatGPT key adds AI-written digests, answers to your own questions and feed TL;DRs written by AI. Gemini and ChatGPT keys also add their online voices.',
+  },
+  {
+    q: 'Where do I add or change my key?',
+    a: 'Settings > AI provider & API keys > Open key settings. Choose Gemini, Claude or ChatGPT, paste the key and save. You can change or remove it the same way.',
+  },
+  {
+    q: 'Where is my data kept?',
+    a: 'On this device. Documents, notes, flashcards and feed items are stored in the app. Your key is stored encrypted: by Windows on a PC, and with the Android Keystore on a phone. Text is sent to the AI provider you chose only when you use an AI feature with a key set.',
+  },
+  {
+    q: 'Why does Listen take a moment to start the first time?',
+    a: 'The offline voice has to load into memory before it can speak, which takes longest the first time after the app opens. After that, Listen starts with a short first sentence and prepares the next part while the current one plays. Turn on Settings > Read aloud > "Prepare the offline voice when the app opens" to load it in the background at start.',
+  },
+  {
+    q: 'What does "not confirmed" mean in a digest?',
+    a: 'The app checks each digest point against the pages it cites. A point marked "not confirmed" could not be matched to its page: check that page before relying on it.',
+  },
+  {
+    q: 'What are Brief, Core and Full?',
+    a: 'Three depths of the same Book Digest. Brief shows the few key ideas; Core adds the main details, actions and watch-outs; Full shows everything the digest found, with the chapter map.',
+  },
+  {
+    q: 'What is the TL;DR on a feed item?',
+    a: 'Tap TL;DR on any feed item. The app fetches the article and gives three short lines. With a key and the TL;DR setting on AI, the AI writes them from the article text only. Offline, without a key, or with the setting on "This device only", the app picks the article\'s own three most useful sentences. The label says which was used. Listen reads the TL;DR when there is one.',
+  },
+  {
+    q: 'How do I pin or unpin items on the bottom bar?',
+    a: 'On a phone, tap More on the bottom bar and use Pin or Unpin next to any page or document. Settings > Bottom bar also lets you reorder them. The bar holds five items plus More.',
+  },
+  {
+    q: 'Is the Android app different from the Windows app?',
+    a: 'They do the same things. The Windows app runs a small local service on your PC; the Android app runs everything inside the app. Windows shows the pages across the top; phones use the bottom bar.',
+  },
+];
+
+export function FaqView() {
+  return (
+    <div className="max-w-3xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-5">
+      <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+        <CircleHelp className="w-5 h-5 text-slate-500" />
+        Questions and answers
+      </h1>
+      <div className="space-y-2">
+        {FAQ_ITEMS.map((item) => (
+          <details
+            key={item.q}
+            className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] px-4 py-3"
+          >
+            <summary className="cursor-pointer text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</summary>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{item.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  );
+}

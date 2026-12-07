@@ -1,7 +1,7 @@
 // Assembles desktop/app/ for electron-builder:
 //   server.mjs  = server.ts bundled for Node (all deps inlined except vite, which only runs in dev)
 //   dist/       = the Vite web build (served by server.mjs)
-//   main.mjs, preload.cjs, key.html, icon.png, package.json
+//   main.mjs, preload.cjs, app-preload.cjs, key.html, icon.png, package.json
 // Run from the project root after `vite build`:  node desktop/build-desktop.mjs
 import { build } from 'esbuild';
 import fs from 'node:fs';
@@ -34,7 +34,7 @@ await build({
 });
 
 fs.cpSync(path.join(root, 'dist'), path.join(appDir, 'dist'), { recursive: true });
-for (const f of ['main.mjs', 'preload.cjs', 'key.html']) {
+for (const f of ['main.mjs', 'preload.cjs', 'app-preload.cjs', 'key.html']) {
   fs.copyFileSync(path.join(desktopDir, 'src', f), path.join(appDir, f));
 }
 fs.copyFileSync(path.join(root, 'public', 'pwa-512x512.png'), path.join(appDir, 'icon.png'));

@@ -5,8 +5,12 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+// The app version shown in Settings comes from the desktop package (kept in step with Android).
+const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'desktop/package.json'), 'utf8')).version;
+
 export default defineConfig(() => {
   return {
+    define: { __APP_VERSION__: JSON.stringify(appVersion) },
     worker: { format: 'es' as const },
     plugins: [
       react(),

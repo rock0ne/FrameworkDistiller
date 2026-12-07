@@ -8,7 +8,7 @@ import {
   playAudioBlob,
   speakWithBrowserVoice,
 } from './readerEngine';
-import { chunkForSpeech, claimSpeech, registerSpeechPlayer } from './speechChunks';
+import { chunksForListening, claimSpeech, registerSpeechPlayer } from './speechChunks';
 
 export { chunkForSpeech } from './speechChunks';
 
@@ -55,7 +55,7 @@ export async function readAloud(id: string, text: string): Promise<void> {
       techAcronyms: prefs.techAcronymsEnabled,
       list: prefs.pronunciationList,
     });
-  const chunks = chunkForSpeech(text).map(speakable);
+  const chunks = chunksForListening(text).map(speakable);
   if (!chunks.length) return;
 
   const ctrl = new AbortController();
@@ -71,12 +71,14 @@ export async function readAloud(id: string, text: string): Promise<void> {
   try {
     for (let i = 0; i < chunks.length && !ctrl.signal.aborted; i++) {
       if (useStudio) {
-        // Prepare the next two chunks while this one plays.
-        for (let k = i + 1; k <= i + 2 && k < chunks.length; k++) {
-          void fetchStudioTtsBlob(chunks[k], voice, prefs.studioStyle, ctrl.signal).catch(() => undefined);
+        // Ask for THIS chunk first, then the next one, so the chunk you are waiting for is
+        // never queued behind later ones (1.0.4: Listen took too long to start).
+        const current = fetchStudioTtsBlob(chunks[i], voice, prefs.studioStyle, ctrl.signal);
+        if (i + 1 < chunks.length) {
+          void fetchStudioTtsBlob(chunks[i + 1], voice, prefs.studioStyle, ctrl.signal).catch(() => undefined);
         }
         try {
-          const blob = await fetchStudioTtsBlob(chunks[i], voice, prefs.studioStyle, ctrl.signal);
+          const blob = await current;
           await playAudioBlob(blob, prefs.rate, ctrl.signal);
           continue;
         } catch (err) {

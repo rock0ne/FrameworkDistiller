@@ -784,6 +784,71 @@ async function createServer() {
     }
   });
 
+  // Article page behind a feed item, for its TL;DR (1.0.4). Same guarded path as feeds.
+  app.post('/api/article', async (req: Request, res: Response) => {
+    try {
+      const { url } = req.body ?? {};
+      const fetched = await safeOutboundFetch(String(url ?? ''), {
+        resolveHost: resolvePublicHost,
+        timeoutMs: 20000,
+        maxBytes: 5 * 1024 * 1024,
+        headers: {
+          'User-Agent': 'FrameworkDistiller/1.0 (RSS reader)',
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+        },
+      });
+      if (!fetched.ok) {
+        return res.status(502).json({ error: `The article returned HTTP ${fetched.status}.` });
+      }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(Buffer.from(fetched.body).toString('utf8'));
+    } catch (err) {
+      if (err instanceof OutboundFetchError) {
+        const status = err.code === 'bad_url' || err.code === 'blocked_host' ? 400 : err.code === 'too_large' ? 413 : 502;
+        return res.status(status).json({ error: err.message });
+      }
+      return res.status(502).json({ error: 'Could not reach this article.' });
+    }
+  });
+
+  // TL;DR of one feed article, written only from the text sent (1.0.4).
+  app.post('/api/feed/tldr', async (req: Request, res: Response) => {
+    try {
+      const title = String(req.body?.title ?? '').slice(0, 300);
+      const text = String(req.body?.text ?? '').slice(0, 24000);
+      if (text.trim().length < 80) {
+        return res.status(400).json({ error: 'Not enough article text for a TL;DR.' });
+      }
+      const ai = getGenAIClient();
+      const response = await generateContentResilient(ai, {
+        contents: `Title: ${title}
+
+--- ARTICLE TEXT ---
+${text}
+--- END ARTICLE TEXT ---`,
+        config: {
+          systemInstruction:
+            'Write a TL;DR of this security news article in exactly 3 short lines (each under 30 words): what happened, who or what is affected, and what to do or watch. Use only facts stated in the article text. Keep product names, version numbers and CVE IDs exactly as written. If the text does not say what to do, say what is known so far instead. No markdown.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: { lines: { type: Type.ARRAY, items: { type: Type.STRING } } },
+            required: ['lines'],
+          },
+        },
+      });
+      const parsed = safeParseJson<{ lines?: unknown }>(response.text ?? '{}', 'TL;DR response');
+      const lines = Array.isArray(parsed.lines)
+        ? parsed.lines.filter((l): l is string => typeof l === 'string' && l.trim().length > 0).slice(0, 4)
+        : [];
+      if (lines.length === 0) return res.status(502).json({ error: 'The AI returned no TL;DR.' });
+      return res.json({ lines });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      return res.status(status).json({ error: message });
+    }
+  });
+
   // 3. Server-side Gemini Distillation (Digest-First: prioritizes chapter-synthesized Point, Core Ideas, Details, Actions, Watch Outs)
   app.post('/api/distill', async (req: Request, res: Response) => {
     try {

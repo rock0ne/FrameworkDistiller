@@ -1,23 +1,39 @@
 // On-device Kokoro voice. The model, voices and ONNX runtime ship inside the app under
 // /kokoro/, so read-aloud works offline and nothing is downloaded at read time.
 // Runs in a dedicated worker (single CPU thread) so the page stays responsive.
+//
+// Requests go to the worker ONE AT A TIME, in the order they were asked for (1.0.4: Listen
+// took too long to start). Sending several at once made them share the single thread, so
+// the sentence you were waiting for finished only when the ones after it did. A request
+// whose reader was stopped is dropped before it reaches the worker.
 let worker: Worker | null = null;
 let nextId = 1;
-const pending = new Map<number, { resolve: (b: Blob) => void; reject: (e: Error) => void }>();
+
+interface Job {
+  id: number;
+  msg: Record<string, unknown>;
+  signal?: AbortSignal;
+  resolve: (b: Blob) => void;
+  reject: (e: Error) => void;
+}
+const queue: Job[] = [];
+let running: Job | null = null;
 
 function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('./kokoroWorker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent<{ id: number; ok: boolean; wav?: ArrayBuffer; error?: string }>) => {
-      const p = pending.get(e.data.id);
-      if (!p) return;
-      pending.delete(e.data.id);
-      if (e.data.ok) p.resolve(new Blob(e.data.wav ? [e.data.wav] : [], { type: 'audio/wav' }));
-      else p.reject(new Error(`Offline voice failed: ${e.data.error}`));
+      const job = running;
+      if (!job || job.id !== e.data.id) return;
+      running = null;
+      if (e.data.ok) job.resolve(new Blob(e.data.wav ? [e.data.wav] : [], { type: 'audio/wav' }));
+      else job.reject(new Error(`Offline voice failed: ${e.data.error}`));
+      pump();
     };
     worker.onerror = (e) => {
-      for (const p of pending.values()) p.reject(new Error(`Offline voice failed to start: ${e.message}`));
-      pending.clear();
+      const failed = [running, ...queue.splice(0)].filter(Boolean) as Job[];
+      running = null;
+      for (const j of failed) j.reject(new Error(`Offline voice failed to start: ${e.message}`));
       worker?.terminate();
       worker = null;
     };
@@ -25,14 +41,33 @@ function getWorker(): Worker {
   return worker;
 }
 
+function pump(): void {
+  if (running) return;
+  let job = queue.shift();
+  while (job && job.signal?.aborted) {
+    job.reject(new DOMException('Aborted', 'AbortError'));
+    job = queue.shift();
+  }
+  if (!job) return;
+  running = job;
+  getWorker().postMessage({ id: job.id, ...job.msg });
+}
+
 function call(msg: Record<string, unknown>, signal?: AbortSignal): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    const id = nextId++;
-    pending.set(id, { resolve, reject });
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const job: Job = { id: nextId++, msg, signal, resolve, reject };
     signal?.addEventListener('abort', () => {
-      if (pending.delete(id)) reject(new DOMException('Aborted', 'AbortError'));
+      const at = queue.indexOf(job);
+      if (at >= 0) queue.splice(at, 1);
+      // A job already in the worker finishes there, but its caller stops waiting now.
+      reject(new DOMException('Aborted', 'AbortError'));
     });
-    getWorker().postMessage({ id, ...msg });
+    queue.push(job);
+    pump();
   });
 }
 
@@ -41,7 +76,12 @@ export function kokoroSpeak(text: string, voice: string, signal?: AbortSignal): 
   return call({ type: 'speak', text, voice, speed: 1 }, signal);
 }
 
-/** Test hook: loads a specific engine and reports which one is in use. */
+/** Loads the voice model (and, for one tiny sentence, warms it up); reports the engine used. */
 export function kokoroWarm(engine?: 'gpu-fp32' | 'cpu-q8'): Promise<Blob> {
   return call({ type: 'warm', engine });
+}
+
+/** Test hook: how many requests are waiting, and whether one is in the worker. */
+export function kokoroQueueState(): { waiting: number; running: boolean } {
+  return { waiting: queue.length, running: Boolean(running) };
 }
