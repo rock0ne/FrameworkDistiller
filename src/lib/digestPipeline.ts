@@ -360,67 +360,132 @@ export function isMostlySymbolsOrNonWords(text: string): boolean {
 }
 
 /**
- * Normalizes text for OCR-tolerant fuzzy quote verification against page text.
+ * Splits text into match tokens: words, numbers and comparison operators.
+ * Technical meaning is kept (review of 1.0.2, finding 3): a decimal point, a sign, a
+ * percent sign and an operator stay part of the token, so "1.5" is not "15", "-20" is
+ * not "20" and "<" is not ">". A word hyphenated across a line break ("authen-\ntication")
+ * is joined back together; a soft hyphen is dropped.
  */
-function normalizeForFuzzyMatch(str: string): string {
-  return (str || '')
-    .toLowerCase()
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2010-\u2015]/g, '-')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export function quoteMatchTokens(str: string): string[] {
+  const s = (str || '')
+    .normalize('NFKC')
+    .replace(/\u00AD/g, '')
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2260/g, '!=')
+    .replace(/([A-Za-z])-[ \t]*\r?\n[ \t]*([a-z])/g, '$1$2')
+    .toLowerCase();
+  const re = /<=|>=|!=|==|[<>=]|(?<![a-z0-9.])[-+]?\d+(?:,\d{3}(?!\d))*(?:\.\d+)*%?(?![a-z0-9])|[a-z0-9]+(?:'[a-z]+)?/g;
+  return (s.match(re) ?? []).map((t) => (/^[-+]?\d/.test(t) ? t.replace(/,/g, '').replace(/^\+/, '') : t));
+}
+
+const NEGATIONS = new Set(['not', 'no', 'never', 'cannot', 'without', 'nor', 'neither', 'none', 'dont', 'doesnt', 'didnt', 'isnt', 'arent', 'wasnt', 'werent', 'wont', 'shouldnt', 'mustnt', 'neednt', 'cant', 'couldnt', 'wouldnt']);
+const OPERATORS = new Set(['<', '>', '<=', '>=', '=', '==', '!=']);
+const isNegation = (t: string) => NEGATIONS.has(t) || t.endsWith("n't");
+/** Tokens whose change alters meaning: numbers and identifiers with digits, operators, negations. */
+const isProtected = (t: string) => /\d/.test(t) || OPERATORS.has(t) || isNegation(t);
+
+function findAllSequences(hay: string[], needle: string[]): number[] {
+  const hits: number[] = [];
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+    hits.push(i);
+  }
+  return hits;
+}
+
+function negationJustBefore(tokens: string[], start: number): boolean {
+  return tokens.slice(Math.max(0, start - 2), start).some(isNegation);
+}
+
+/** Small OCR misreads of an ordinary word ("authentlcation"); never used for protected tokens. */
+function nearWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  const n = Math.min(a.length, b.length);
+  if (n < 4 || Math.abs(a.length - b.length) > 1) return false;
+  const limit = n >= 8 ? 2 : 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length] <= limit;
+}
+
+/** Tokens joined without spaces (so OCR word splits still line up); protected tokens are fenced. */
+function compactForm(tokens: string[]): { text: string; starts: Map<number, number>; ends: Set<number> } {
+  let text = '';
+  const starts = new Map<number, number>();
+  const ends = new Set<number>();
+  tokens.forEach((t, i) => {
+    starts.set(text.length, i);
+    text += isProtected(t) ? `|${t}|` : t.replace(/'/g, '');
+    ends.add(text.length);
+  });
+  return { text, starts, ends };
 }
 
 /**
- * Fuzzy matches a Stage 1 `quote` (up to 25 words) against its cited page text(s),
- * allowing for OCR spacing, hyphenated line breaks, and minor punctuation drift.
+ * Checks a Stage 1 `quote` (up to 25 words) against its cited page text(s). Tolerated:
+ * line breaks, spacing, words split by OCR ("au dit"), hyphenation across lines and
+ * dropped punctuation. Not tolerated: any change to a number, sign, decimal, unit-bearing
+ * value, operator or negation, or to where they sit in the sentence (review of 1.0.2,
+ * finding 3). A quote that only loosely resembles the page does not pass.
  */
 export function fuzzyQuoteMatchesPages(quote: string, pageTexts: string[]): boolean {
-  const normQuote = normalizeForFuzzyMatch(quote);
+  const qt = quoteMatchTokens(quote);
   // An empty quote proves nothing, so it fails (it used to pass, letting ungrounded notes through).
-  if (!normQuote) return false;
-  const combinedNorm = normalizeForFuzzyMatch(pageTexts.join(' '));
-  if (!combinedNorm) return false;
-  // Very short quotes ("TLS 1.3") must appear as a whole word sequence; no fuzzy matching.
-  if (normQuote.length < 10) {
-    const pt = combinedNorm.split(' ');
-    const qt = normQuote.split(' ');
-    const at = findTokenSequence(pt, qt);
-    return at >= 0 && (qt.some((t) => NEGATION_TOKENS.has(t)) || !negationJustBefore(pt, at));
+  if (qt.length === 0) return false;
+  const pt = quoteMatchTokens(pageTexts.join('\n'));
+  if (pt.length === 0) return false;
+
+  // 1. The same token sequence, not directly after a "not"/"never" the quote left out.
+  if (findAllSequences(pt, qt).some((at) => !negationJustBefore(pt, at))) return true;
+  // Very short quotes ("TLS 1.3") must appear exactly.
+  if (qt.join('').length < 10) return false;
+
+  // 2. OCR word splits: compare without spaces, starting and ending on whole tokens.
+  const cq = compactForm(qt).text;
+  if (cq.length >= 12) {
+    const cp = compactForm(pt);
+    for (let at = cp.text.indexOf(cq); at >= 0; at = cp.text.indexOf(cq, at + 1)) {
+      const startToken = cp.starts.get(at);
+      if (startToken === undefined || !cp.ends.has(at + cq.length)) continue;
+      if (!negationJustBefore(pt, startToken)) return true;
+    }
   }
 
-  const pageTokens = combinedNorm.split(' ');
-  const quoteTokens = normQuote.split(' ');
-  const quoteNegated = quoteTokens.some((t) => NEGATION_TOKENS.has(t));
-
-  // 1. Exact word-sequence match. A quote that drops a negation in front of it
-  //    ("enable logging" from "do not enable logging") does not count.
-  const hit = findTokenSequence(pageTokens, quoteTokens);
-  if (hit >= 0) return quoteNegated || !negationJustBefore(pageTokens, hit);
-
-  // 2. Whitespace-collapsed match (broken OCR word splits like "assess ment"), with the
-  //    same negation guard on the text just before the match.
-  const compactQuote = normQuote.replace(/\s+/g, '');
-  const compactPage = combinedNorm.replace(/\s+/g, '');
-  const cHit = compactQuote.length >= 12 ? compactPage.indexOf(compactQuote) : -1;
-  if (cHit >= 0) {
-    const before = compactPage.slice(Math.max(0, cHit - 9), cHit);
-    if (quoteNegated || !COMPACT_NEGATION_ENDINGS.some((e) => before.endsWith(e))) return true;
+  const technical = qt.some(isProtected);
+  const span = qt.length;
+  if (technical) {
+    // 3a. Aligned passage of the same length: every protected token identical and in the
+    //     same position; other words identical or a small OCR misread; >= 75% identical.
+    for (let start = 0; start + span <= pt.length; start++) {
+      let exact = 0;
+      let ok = true;
+      for (let j = 0; j < span && ok; j++) {
+        const a = qt[j];
+        const b = pt[start + j];
+        if (a === b) exact += 1;
+        else if (isProtected(a) || isProtected(b) || !nearWord(a, b)) ok = false;
+      }
+      if (ok && exact / span >= 0.75 && !negationJustBefore(pt, start)) return true;
+    }
+    return false;
   }
 
-  // 3. Fuzzy: locate the best-matching passage (a window the length of the quote), require
-  //    >= 65% of the quote's meaningful words there, every number/identifier from the quote
-  //    in that passage, no extra numbers there that the quote changed, and the same
-  //    negation (review of 1.0.1, finding 4: "30 days" vs "365 days", "do not enable").
-  const meaningful = quoteTokens.filter((w) => w.length >= 3 || /\d/.test(w));
+  // 3b. Plain-prose quote (no numbers, operators or negations): the best passage of the
+  //     quote's length must hold >= 65% of its meaningful words, and no number, operator
+  //     or negation the quote lacks.
+  const meaningful = qt.filter((w) => w.length >= 3);
   if (meaningful.length === 0) return false;
-  const span = quoteTokens.length;
   let best = -1;
   let bestScore = 0;
-  for (let start = 0; start + 1 <= Math.max(1, pageTokens.length - span + 1); start++) {
-    const window = new Set(pageTokens.slice(start, start + span));
+  for (let start = 0; start + 1 <= Math.max(1, pt.length - span + 1); start++) {
+    const window = new Set(pt.slice(start, start + span));
     let m = 0;
     for (const t of meaningful) if (window.has(t)) m += 1;
     const score = m / meaningful.length;
@@ -430,30 +495,7 @@ export function fuzzyQuoteMatchesPages(quote: string, pageTexts: string[]): bool
     }
   }
   if (best < 0 || bestScore < 0.65) return false;
-  const windowTokens = pageTokens.slice(best, best + span);
-  const windowSet = new Set(windowTokens);
-  const quoteNumbers = quoteTokens.filter((t) => /\d/.test(t));
-  const windowNumbers = windowTokens.filter((t) => /\d/.test(t));
-  if (quoteNumbers.some((n) => !windowSet.has(n))) return false;
-  if (windowNumbers.some((n) => !quoteTokens.includes(n))) return false;
-  const windowNegated = windowTokens.some((t) => NEGATION_TOKENS.has(t)) || negationJustBefore(pageTokens, best);
-  return windowNegated === quoteNegated;
-}
-
-// After normalisation "don't" becomes "don t", so a lone "t" marks n't.
-const NEGATION_TOKENS = new Set(['not', 'no', 'never', 'cannot', 'without', 'nor', 'neither', 't']);
-const COMPACT_NEGATION_ENDINGS = ['not', 'never', 'cannot', 'without', 'dont', 'doesnt', 'didnt', 'isnt', 'arent', 'wont', 'shouldnt', 'mustnt', 'neednt', 'cant'];
-
-function findTokenSequence(hay: string[], needle: string[]): number {
-  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
-    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
-    return i;
-  }
-  return -1;
-}
-
-function negationJustBefore(tokens: string[], start: number): boolean {
-  return tokens.slice(Math.max(0, start - 2), start).some((t) => NEGATION_TOKENS.has(t));
+  return !pt.slice(best, best + span).some(isProtected) && !negationJustBefore(pt, best);
 }
 
 /**
@@ -705,7 +747,7 @@ export function validateBriefPackDeterministic(
       purpose?: { text?: string; pages?: number[] };
       approach?: Array<{ part?: string; text?: string; pages?: number[] }>;
       after_reading?: string;
-      limits?: Array<{ text?: string; beyond_the_book?: boolean }>;
+      limits?: Array<{ text?: string; beyond_the_book?: boolean; pages?: number[] }>;
       chapter_summaries?: Array<{ chapter?: string; summary?: string }>;
     };
     key_insights?: Array<{
@@ -837,10 +879,15 @@ export function validateBriefPackDeterministic(
   }
   const afterReading = (raw.summary?.after_reading || '').replace(/\s+/g, ' ').trim();
   const limits: DigestSummary['limits'] = (raw.summary?.limits || [])
-    .map((lm) => ({
-      text: (lm?.text || '').replace(/\s+/g, ' ').trim(),
-      beyond_the_book: Boolean(lm?.beyond_the_book),
-    }))
+    .map((lm) => {
+      const pgs = cleanPages(lm?.pages);
+      return {
+        text: (lm?.text || '').replace(/\s+/g, ' ').trim(),
+        beyond_the_book: Boolean(lm?.beyond_the_book),
+        pages: pgs,
+        ocrWarning: hasOcrWarning(pgs),
+      };
+    })
     .filter((lm) => lm.text.length >= 12);
 
   const summaryWordCount =
@@ -984,6 +1031,8 @@ export interface SynthesisInputReport {
   notesTotal: number;
   notesIncluded: number;
   condensed: boolean;
+  /** Chapters with notes that contributed none (only when even their smallest note did not fit). */
+  omittedChapters?: string[];
 }
 
 export function condenseChapterNotesForSynthesis(
@@ -1010,26 +1059,48 @@ export function condenseChapterNotesForSynthesis(
         return { idx, item: rest };
       })
   );
-  const chosen: Array<Array<{ idx: number; item: Record<string, unknown> }>> = notes.map(() => []);
+  type Pick = { idx: number; item: Record<string, unknown>; cost: number };
+  const costed: Pick[][] = ranked.map((r) => r.map((p) => ({ ...p, cost: JSON.stringify(p.item).length + 1 })));
   const shell = (i: number) =>
     JSON.stringify({ chapter: notes[i].chapter, start_page: notes[i].start_page, end_page: notes[i].end_page, type: notes[i].type, items: [] }).length + 1;
-  let used = 2 + notes.reduce((s, _n, i) => s + shell(i), 0);
+  const shellTotal = 2 + notes.reduce((s, _n, i) => s + shell(i), 0);
 
-  // Round-robin: round r adds each chapter's r-th best note, so every chapter is
-  // represented before any chapter gets a second note.
-  const maxRounds = Math.max(0, ...ranked.map((r) => r.length));
-  let full = false;
-  for (let r = 0; r < maxRounds && !full; r++) {
-    for (let i = 0; i < ranked.length; i++) {
-      const next = ranked[i][r];
+  // Phase 1 (review of 1.0.2, finding 1): reserve one note for EVERY chapter before any
+  // chapter gets a second. Each chapter starts with its best note; while that does not
+  // fit, the chapter holding the largest reserved note swaps to its best-ranked smaller
+  // note. Only if every chapter is already on its smallest note and it still does not
+  // fit are chapters left out, largest first, and they are named in the report.
+  const rep: Array<Pick | null> = costed.map((c) => c[0] ?? null);
+  const total = () => shellTotal + rep.reduce((s, p) => s + (p ? p.cost : 0), 0);
+  while (total() > budgetChars) {
+    let swapAt = -1;
+    for (let i = 0; i < rep.length; i++) {
+      const cur = rep[i];
+      if (!cur || !costed[i].some((p) => p.cost < cur.cost)) continue;
+      if (swapAt < 0 || cur.cost > rep[swapAt]!.cost) swapAt = i;
+    }
+    if (swapAt < 0) break;
+    const cur = rep[swapAt]!;
+    rep[swapAt] = costed[swapAt].find((p) => p.cost < cur.cost)!;
+  }
+  while (total() > budgetChars) {
+    let dropAt = -1;
+    for (let i = 0; i < rep.length; i++) if (rep[i] && (dropAt < 0 || rep[i]!.cost > rep[dropAt]!.cost)) dropAt = i;
+    if (dropAt < 0) break;
+    rep[dropAt] = null;
+  }
+
+  // Phase 2: spend what is left round-robin, each chapter's next-best note in turn.
+  const chosen: Pick[][] = rep.map((p) => (p ? [p] : []));
+  let used = total();
+  const maxRounds = Math.max(0, ...costed.map((r) => r.length));
+  for (let r = 0; r < maxRounds; r++) {
+    for (let i = 0; i < costed.length; i++) {
+      if (!rep[i]) continue;
+      const next = costed[i].find((p) => !chosen[i].includes(p) && used + p.cost <= budgetChars);
       if (!next) continue;
-      const cost = JSON.stringify(next.item).length + 1;
-      if (used + cost > budgetChars) {
-        full = r > 0; // in round 0 keep trying smaller notes so more chapters get one
-        continue;
-      }
       chosen[i].push(next);
-      used += cost;
+      used += next.cost;
     }
   }
 
@@ -1038,6 +1109,7 @@ export function condenseChapterNotesForSynthesis(
     items: chosen[i].sort((a, b) => a.idx - b.idx).map((c) => c.item),
   }));
   const notesIncluded = chosen.reduce((s, c) => s + c.length, 0);
+  const omittedChapters = notes.filter((n, i) => n.items.length > 0 && chosen[i].length === 0).map((n) => n.chapter);
   return {
     notes: condensed,
     report: {
@@ -1046,6 +1118,7 @@ export function condenseChapterNotesForSynthesis(
       notesTotal,
       notesIncluded,
       condensed: true,
+      omittedChapters,
     },
   };
 }

@@ -2533,13 +2533,13 @@ Return JSON: {
   "purpose": {"text": string, "pages": [int]},
   "approach": [{"part": string, "text": string, "pages": [int]}],
   "after_reading": string,
-  "limits": [{"text": string, "beyond_the_book": boolean}],
+  "limits": [{"text": string, "beyond_the_book": boolean, "pages": [int]}],
   "chapter_summaries": [{"chapter": string, "summary": string}]
 }
 - "purpose": 2–3 sentences on purpose and intended reader.
 - "approach": the main argument or method, part by part, in the book's own order. One short concrete paragraph per major part. Keep specific names, numbers, IDs, commands, and steps.
 - "after_reading": 2–3 sentences on what the reader can concretely do after reading.
-- "limits": what the book doesn't cover or where it's dated. Mark any limit NOT explicitly stated in the book as "beyond_the_book": true.
+- "limits": what the book doesn't cover or where it's dated. Mark any limit NOT explicitly stated in the book as "beyond_the_book": true. For a limit the book states itself, give the page(s) where it says so in "pages"; for a beyond-the-book limit, "pages" is [].
 - "chapter_summaries": optional 3–5 sentence summary per chapter from chapter_map so readers can expand any chapter in the chapter map.
 - Follow the book's own order. Your own words, specific and concrete. Stay between 300 and 500 words for purpose + approach + after_reading + limits.
 - No sentences lifted from the foreword or introduction unless they state the book's purpose.
@@ -2634,6 +2634,7 @@ ${digestStr}${fullTextSlice}`;
                     properties: {
                       text: { type: Type.STRING },
                       beyond_the_book: { type: Type.BOOLEAN },
+                      pages: { type: Type.ARRAY, items: { type: Type.INTEGER } },
                     },
                     required: ['text', 'beyond_the_book'],
                   },

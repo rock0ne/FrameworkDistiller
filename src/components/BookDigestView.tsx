@@ -23,6 +23,7 @@ import type { DigestBuildProgress } from '../lib/digestRunner';
 import { buildOfflineBookDigest } from '../lib/offlineDigest';
 import { ListenButton } from './ListenButton';
 import { describeExtraction } from '../lib/extraction';
+import { CONFIDENCE_PHRASES, describeSynthesisInput, withConfidence } from '../lib/digestConfidence';
 
 interface BookDigestViewProps {
   document: StudyDocument;
@@ -43,7 +44,7 @@ const UnconfirmedBadge: React.FC<{ status?: 'supported' | 'fixed' | 'unverified'
   if (!show || status !== 'unverified') return null;
   return (
     <span
-      data-no-speak
+      data-speak-as={CONFIDENCE_PHRASES.unconfirmed}
       title="The page check could not confirm this line. Open the cited page before relying on it."
       className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
     >
@@ -63,7 +64,7 @@ const PageChips: React.FC<{
     // No valid source page was found for this line: say so instead of inventing one.
     return (
       <span
-        data-no-speak
+        data-speak-as={CONFIDENCE_PHRASES.noSource}
         title="No page in the book could be matched to this line. Treat it as unsourced."
         className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
       >
@@ -87,7 +88,7 @@ const PageChips: React.FC<{
       ))}
       {ocrWarning && (
         <span
-          data-no-speak
+          data-speak-as={CONFIDENCE_PHRASES.checkPage}
           title="Cited page had low OCR text quality — tap the page link to verify directly against the page."
           className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
         >
@@ -197,15 +198,18 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
     }
   };
 
+  // Copied text keeps each line's confidence: "not confirmed", "no source page" and
+  // "check the page" are written next to the line (review of 1.0.2, finding 4).
+  const modelChecked = Boolean(digest && digest.verification.method === 'model' && !digest.modelUsed.startsWith('offline-local'));
   const handleCopyTldr = async () => {
     if (!digest?.tldr) return;
     const fmtPages = (pgs: number[]) => (pgs.length ? ` (${pgs.map((p) => `p.${p}`).join(', ')})` : '');
+    const line = (l: { text: string; pages: number[]; ocrWarning?: boolean; verificationStatus?: 'supported' | 'fixed' | 'unverified' }) =>
+      withConfidence(`${l.text}${fmtPages(l.pages)}`, l, modelChecked);
     const lines = [
       `TL;DR — ${document.title}`,
-      ...digest.tldr.lines.map((l, idx) =>
-        idx === 0 ? `${l.text}${fmtPages(l.pages)}` : `${idx}. ${l.text}${fmtPages(l.pages)}`
-      ),
-      `Start with: ${digest.tldr.start_with.text}${fmtPages(digest.tldr.start_with.pages)}`,
+      ...digest.tldr.lines.map((l, idx) => (idx === 0 ? line(l) : `${idx}. ${line(l)}`)),
+      `Start with: ${line(digest.tldr.start_with)}`,
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -219,15 +223,17 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
   const handleCopyDigest = async () => {
     if (!digest) return;
     const fmtPages = (pgs: number[]) => (pgs.length ? ` [${pgs.map((p) => `p.${p}`).join(', ')}]` : '');
+    type Conf = { pages?: number[]; ocrWarning?: boolean; verificationStatus?: 'supported' | 'fixed' | 'unverified' };
+    const q = (it: Conf) => withConfidence('', it, modelChecked);
     const out: string[] = [
       `# ${document.title} — Book Digest (${depthMeta[depth].label}, Fast overview)`,
       '',
       '## TL;DR',
-      ...digest.tldr.lines.map((l) => `- ${l.text}${fmtPages(l.pages)}`),
-      `- **Start with:** ${digest.tldr.start_with.text}${fmtPages(digest.tldr.start_with.pages)}`,
+      ...digest.tldr.lines.map((l) => `- ${l.text}${fmtPages(l.pages)}${q(l)}`),
+      `- **Start with:** ${digest.tldr.start_with.text}${fmtPages(digest.tldr.start_with.pages)}${q(digest.tldr.start_with)}`,
       '',
       '## The Point',
-      `${digest.point.text}${fmtPages(digest.point.pages)}`,
+      `${digest.point.text}${fmtPages(digest.point.pages)}${q(digest.point)}`,
       '',
     ];
 
@@ -236,29 +242,39 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
       digest.core_ideas
         .filter((c) => c.depth === 'brief')
         .slice(0, 5)
-        .forEach((c, idx) => out.push(`${idx + 1}. ${c.claim}${fmtPages(c.pages)}`));
+        .forEach((c, idx) => out.push(`${idx + 1}. ${c.claim}${fmtPages(c.pages)}${q(c)}`));
     } else {
       if (digest.key_insights.length > 0) {
         out.push('## Key Insights');
         digest.key_insights.forEach((ki, idx) => {
-          out.push(`${idx + 1}. **${ki.insight}**${fmtPages(ki.pages)}`);
+          out.push(`${idx + 1}. **${ki.insight}**${fmtPages(ki.pages)}${q(ki)}`);
           out.push(`   - Why it matters: ${ki.why_it_matters}`);
           out.push(`   - Apply it: ${ki.apply_it}`);
         });
         out.push('');
       }
       out.push('## Summary');
-      out.push(`${digest.summary.purpose.text}${fmtPages(digest.summary.purpose.pages)}`);
+      out.push(`${digest.summary.purpose.text}${fmtPages(digest.summary.purpose.pages)}${q(digest.summary.purpose)}`);
       digest.summary.approach.forEach((p) => {
-        out.push(`\n**${p.part}:** ${p.text}${fmtPages(p.pages)}`);
+        out.push(`\n**${p.part}:** ${p.text}${fmtPages(p.pages)}${q(p)}`);
       });
       if (digest.summary.after_reading) {
-        out.push(`\n**After reading:** ${digest.summary.after_reading}`);
+        out.push(`\n**After reading** ${CONFIDENCE_PHRASES.interpretation}: ${digest.summary.after_reading}`);
+      }
+      if (digest.summary.limits.length > 0) {
+        out.push('\n**Limits & scope boundaries:**');
+        digest.summary.limits.forEach((lm) =>
+          out.push(
+            lm.beyond_the_book
+              ? `- ${lm.text} ${CONFIDENCE_PHRASES.interpretation}`
+              : `- ${lm.text}${fmtPages(lm.pages ?? [])}${q({ ...lm, pages: lm.pages ?? [] })}`
+          )
+        );
       }
       out.push('');
       out.push('## Core Ideas');
       digest.core_ideas.forEach((c, idx) => {
-        out.push(`${idx + 1}. **${c.claim}**${fmtPages(c.pages)}\n   ${c.reasoning}`);
+        out.push(`${idx + 1}. **${c.claim}**${fmtPages(c.pages)}${q(c)}\n   ${c.reasoning}`);
       });
       out.push('');
       const visDetails =
@@ -266,7 +282,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
       if (visDetails.length > 0) {
         out.push('## Essential Details');
         visDetails.forEach((d) => {
-          out.push(`- ${d.text}${d.exact ? ` \`${d.exact}\`` : ''}${fmtPages(d.pages)}`);
+          out.push(`- ${d.text}${d.exact ? ` \`${d.exact}\`` : ''}${fmtPages(d.pages)}${q(d)}`);
         });
         out.push('');
       }
@@ -274,7 +290,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
       if (visActions.length > 0) {
         out.push('## What to Do');
         visActions.forEach((a, idx) => {
-          out.push(`${idx + 1}. ${a.action} _(When: ${a.when})_${fmtPages(a.pages)}`);
+          out.push(`${idx + 1}. ${a.action} _(When: ${a.when})_${fmtPages(a.pages)}${q(a)}`);
         });
         out.push('');
       }
@@ -282,13 +298,17 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
         depth === 'full' ? digest.watch_out : digest.watch_out.filter((w) => w.depth === 'core');
       if (visWatch.length > 0) {
         out.push('## Watch Out');
-        visWatch.forEach((w) => out.push(`- ${w.text}${fmtPages(w.pages)}`));
+        visWatch.forEach((w) => out.push(`- ${w.text}${fmtPages(w.pages)}${q(w)}`));
         out.push('');
       }
       if (depth === 'full' && digest.chapter_map.length > 0) {
         out.push('## Chapter Map');
         digest.chapter_map.forEach((cm) => {
-          out.push(`- **${cm.chapter}** (p.${cm.pages[0]}–${cm.pages[1]}): ${cm.line}`);
+          out.push(
+            cm.textRemoved
+              ? `- **${cm.chapter}** (p.${cm.pages[0]}–${cm.pages[1]}) ${CONFIDENCE_PHRASES.textRemoved}`
+              : `- **${cm.chapter}** (p.${cm.pages[0]}–${cm.pages[1]}): ${withConfidence(cm.line, cm, modelChecked, false)}`
+          );
         });
       }
     }
@@ -464,11 +484,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
     digest.coverage.chaptersSampled < digest.coverage.chaptersTotal;
   const offlineChecked = digest.verification.method === 'deterministic' || digest.modelUsed.startsWith('offline-local');
   const extractionNote = describeExtraction(document.extraction);
-  const synthesisInput = digest.synthesisInput;
-  const condensedNote =
-    synthesisInput?.condensed
-      ? `The book's notes were too long to send whole, so the digest was written from ${synthesisInput.notesIncluded} of ${synthesisInput.notesTotal} chapter notes, taking the most important ones from all ${synthesisInput.chaptersRepresented} chapters.`
-      : null;
+  const condensedNote = describeSynthesisInput(digest.synthesisInput);
   const bookTypeInfo = BOOK_TYPE_META[digest.book_type] ?? BOOK_TYPE_META.practitioner;
 
   return (
@@ -985,7 +1001,13 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                     What you can do after reading
                   </h3>
                   <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                    {digest.summary.after_reading}
+                    {digest.summary.after_reading}{' '}
+                    <span
+                      data-speak-as={CONFIDENCE_PHRASES.interpretation}
+                      className="text-xs font-medium text-slate-500 dark:text-slate-400"
+                    >
+                      (the digest's interpretation)
+                    </span>
                   </p>
                 </div>
               )}
@@ -999,11 +1021,21 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                   <ul className="space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
                     {digest.summary.limits.map((lm, idx) => (
                       <li key={idx} className="leading-relaxed">
-                        {lm.text}
-                        {lm.beyond_the_book && (
-                          <span className="ml-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                            (Beyond the book)
+                        {lm.text}{' '}
+                        {lm.beyond_the_book ? (
+                          <span
+                            data-speak-as={CONFIDENCE_PHRASES.interpretation}
+                            className="text-xs font-medium text-slate-500 dark:text-slate-400"
+                          >
+                            (beyond the book: the digest's own note)
                           </span>
+                        ) : (
+                          <PageChips
+                            pages={lm.pages ?? []}
+                            ocrWarning={lm.ocrWarning}
+                            status={lm.verificationStatus}
+                            onOpenPage={onOpenPage}
+                          />
                         )}
                       </li>
                     ))}
@@ -1267,9 +1299,18 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <p className="pl-7 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                            {cm.line}
-                          </p>
+                          {cm.textRemoved ? (
+                            <p
+                              data-speak-as={CONFIDENCE_PHRASES.textRemoved}
+                              className="pl-7 text-xs font-medium text-amber-700 dark:text-amber-400"
+                            >
+                              Description removed: the page check did not support it.
+                            </p>
+                          ) : (
+                            <p className="pl-7 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                              {cm.line} <UnconfirmedBadge status={cm.verificationStatus} />
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-3 shrink-0">
@@ -1301,7 +1342,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
 
                       {isOpen && cm.chapter_summary && (
                         <div className="ml-7 rounded-lg bg-slate-50 dark:bg-[#0E131B] border border-slate-200/70 dark:border-slate-800 p-4 text-sm leading-relaxed text-slate-700 dark:text-slate-300 max-w-3xl">
-                          {cm.chapter_summary}
+                          {cm.chapter_summary} <UnconfirmedBadge status={cm.verificationStatus} />
                         </div>
                       )}
                     </div>

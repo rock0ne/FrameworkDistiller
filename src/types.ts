@@ -252,6 +252,10 @@ export interface DigestChapterMapEntry {
   line: string;
   type?: DigestChapterType;
   chapter_summary?: string; // Optional 3-5 sentence per-chapter summary opened from chapter map
+  /** Page check of the description line and chapter summary together (AI-built digests, 1.0.3+). */
+  verificationStatus?: 'supported' | 'fixed' | 'unverified';
+  /** The check rejected the description and summary, so they were removed; title and pages stay. */
+  textRemoved?: boolean;
 }
 
 export interface DigestBeyondBook {
@@ -280,7 +284,12 @@ export interface DigestSummaryApproachPart {
 
 export interface DigestSummaryLimit {
   text: string;
+  /** true = the digest's own observation, not stated in the book. */
   beyond_the_book: boolean;
+  /** Pages for a limit the book states itself (1.0.3+). */
+  pages?: number[];
+  ocrWarning?: boolean;
+  verificationStatus?: 'supported' | 'fixed' | 'unverified';
 }
 
 export interface DigestSummary {
@@ -324,8 +333,10 @@ export interface DigestVerificationSummary {
   supportedCount: number;
   fixedCount: number;
   removedCount: number;
-  /** Items kept without a model verdict (outside the sample, no page, or a failed batch). */
+  /** Items shown without confirmation: not checked (no page, failed batch) or rejected but kept. */
   unverifiedCount?: number;
+  /** Of unverifiedCount: items the check rejected that are still shown, marked (1.0.3+). */
+  rejectedKeptCount?: number;
 }
 
 export interface DigestCoverageSummary {
@@ -347,6 +358,8 @@ export interface DigestSynthesisInputReport {
   notesTotal: number;
   notesIncluded: number;
   condensed: boolean;
+  /** Chapters whose notes all had to be left out (1.0.3+). */
+  omittedChapters?: string[];
 }
 
 export interface BookDigest {

@@ -90,7 +90,9 @@ export async function assertPublicUrl(url: URL, resolveHost?: ResolveHost): Prom
   if (url.username || url.password) {
     throw new OutboundFetchError('Addresses with a user name or password are not allowed.', 'bad_url');
   }
-  const host = url.hostname.replace(/^\[|\]$/g, '');
+  // A trailing DNS dot ("localhost.", "router.local.") names the same host, so it is
+  // removed before the checks (review of 1.0.2).
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (!host || BLOCKED_NAMES.test(host) || !host.includes('.') && !host.includes(':')) {
     throw new OutboundFetchError('That address points at this device or a local network.', 'blocked_host');
   }

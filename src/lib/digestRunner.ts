@@ -21,7 +21,7 @@ import {
   condenseChapterNotesForSynthesis,
   fitArraysToBudget,
 } from './digestPipeline';
-import { addCounts, applyOutcomes, buildPageContext, isChecked, verifyWithRecheck } from './digestVerify';
+import { addCounts, applyOutcomes, buildPageContext, isChecked, keepRejected, verifyWithRecheck } from './digestVerify';
 import type { VerifyFn, VerifyUnit, VerifyVerdict } from './digestVerify';
 import type { ChapterNotesResult, PreparedPage } from './digestPipeline';
 
@@ -77,7 +77,7 @@ interface BriefPackApiResponse {
     purpose: { text: string; pages: number[] };
     approach: Array<{ part: string; text: string; pages: number[] }>;
     after_reading: string;
-    limits: Array<{ text: string; beyond_the_book: boolean }>;
+    limits: Array<{ text: string; beyond_the_book: boolean; pages?: number[] }>;
     chapter_summaries?: Array<{ chapter: string; summary: string }>;
   };
   key_insights: Array<{
@@ -367,9 +367,12 @@ export async function buildBookDigestPipeline(params: {
       ...base.do.map((a) => unit(a.id, 'do', { action: a.action, when: a.when }, a.pages)),
       ...base.watch_out.map((w) => unit(w.id, 'watch_out', { text: w.text }, w.pages)),
     ];
-    const { outcomes, counts } = await verifyWithRecheck(units, verifyFn);
+    const checked = await verifyWithRecheck(units, verifyFn);
+    const outcomes = checked.outcomes;
+    let counts = checked.counts;
 
     const pointOutcome = outcomes.get('point');
+    if (pointOutcome?.status === 'removed') counts = keepRejected(counts);
     // A point the verifier rejects is kept but marked: it frames the whole digest, and the
     // reader is told it could not be confirmed.
     const point: BodyDigest['point'] =
@@ -445,6 +448,19 @@ export async function buildBookDigestPipeline(params: {
     // Check every factual line of the brief against its cited pages.
     const tldr = validatedBrief.tldr;
     const summary = validatedBrief.summary;
+    // Chapter descriptions and summaries are checked against up to 4 pages spread across
+    // the chapter; limits the book states are checked against their pages. The reader's
+    // "after reading" outcome and limits marked beyond the book are labelled as the
+    // digest's interpretation instead (review of 1.0.2, finding 2).
+    const chapterPages = (range: [number, number]) => {
+      const inRange = pages.filter((p) => p.pageNumber >= range[0] && p.pageNumber <= range[1]).map((p) => p.pageNumber);
+      if (inRange.length <= 4) return inRange;
+      return [...new Set([0, 1, 2, 3].map((k) => inRange[Math.round((k * (inRange.length - 1)) / 3)]))];
+    };
+    const chapterMap = body.chapter_map.map((cm) => ({
+      ...cm,
+      chapter_summary: validatedBrief.chapterSummariesByTitle.get(cm.chapter.toLowerCase()) ?? cm.chapter_summary,
+    }));
     const units: VerifyUnit[] = [
       ...tldr.lines.map((l, i) => unit(`tldr-${i}`, 'tldr', { text: l.text }, l.pages)),
       unit('start_with', 'start_with', { text: tldr.start_with.text }, tldr.start_with.pages),
@@ -453,8 +469,16 @@ export async function buildBookDigestPipeline(params: {
       ...validatedBrief.key_insights.map((k) =>
         unit(k.id, 'key_insights', { insight: k.insight, why_it_matters: k.why_it_matters, apply_it: k.apply_it }, k.pages)
       ),
+      ...summary.limits.flatMap((lm, i) =>
+        lm.beyond_the_book ? [] : [unit(`limit-${i}`, 'limit', { text: lm.text }, lm.pages ?? [])]
+      ),
+      ...chapterMap.map((cm, i) =>
+        unit(`chapter-${i}`, 'chapter_map', { line: cm.line, summary: cm.chapter_summary ?? '' }, chapterPages(cm.pages))
+      ),
     ];
-    const { outcomes, counts } = await verifyWithRecheck(units, verifyFn);
+    const checked = await verifyWithRecheck(units, verifyFn);
+    const outcomes = checked.outcomes;
+    let counts = checked.counts;
 
     const lines = applyOutcomes(tldr.lines, (_l, i) => `tldr-${i}`, (l, f) => ({ ...l, text: f.text ?? l.text }), outcomes);
     const sw = outcomes.get('start_with');
@@ -465,6 +489,7 @@ export async function buildBookDigestPipeline(params: {
         : topIdea
           ? { text: topIdea.claim, pages: topIdea.pages, ocrWarning: topIdea.ocrWarning, verificationStatus: topIdea.verificationStatus }
           : { ...tldr.start_with, verificationStatus: 'unverified' as const };
+    if (sw?.status === 'removed' && !topIdea) counts = keepRejected(counts);
     const po = outcomes.get('purpose');
     const purpose =
       po && po.status !== 'removed'
@@ -472,6 +497,7 @@ export async function buildBookDigestPipeline(params: {
         : isChecked(body.point)
           ? { text: body.point.text, pages: body.point.pages, ocrWarning: body.point.ocrWarning, verificationStatus: body.point.verificationStatus }
           : { ...summary.purpose, verificationStatus: 'unverified' as const };
+    if (po?.status === 'removed' && !isChecked(body.point)) counts = keepRejected(counts);
     const approach = applyOutcomes(
       summary.approach,
       (_a, i) => `approach-${i}`,
@@ -485,17 +511,33 @@ export async function buildBookDigestPipeline(params: {
       outcomes
     ).map((k, idx) => ({ ...k, rank: idx + 1 }));
 
-    const enrichedChapterMap = body.chapter_map.map((cm) => ({
-      ...cm,
-      chapter_summary: validatedBrief.chapterSummariesByTitle.get(cm.chapter.toLowerCase()) ?? cm.chapter_summary,
-    }));
+    const limits = summary.limits.flatMap((lm, i) => {
+      if (lm.beyond_the_book) return [lm];
+      const o = outcomes.get(`limit-${i}`);
+      if (!o) return [{ ...lm, verificationStatus: 'unverified' as const }];
+      if (o.status === 'removed') return [];
+      return [{ ...lm, text: o.fields.text ?? lm.text, verificationStatus: o.status }];
+    });
+    const enrichedChapterMap = chapterMap.map((cm, i) => {
+      const o = outcomes.get(`chapter-${i}`);
+      if (!o) return { ...cm, verificationStatus: 'unverified' as const };
+      // The chapter's title and pages are structure, not a claim: they stay. Its rejected
+      // description and summary are removed and the reader is told so.
+      if (o.status === 'removed') return { ...cm, line: '', chapter_summary: undefined, textRemoved: true };
+      return {
+        ...cm,
+        line: o.fields.line ?? cm.line,
+        chapter_summary: cm.chapter_summary ? (o.fields.summary ?? cm.chapter_summary) : undefined,
+        verificationStatus: o.status,
+      };
+    });
 
     return {
       digest: {
         ...body,
         chapter_map: enrichedChapterMap,
         tldr: { lines, start_with },
-        summary: { ...summary, purpose, approach },
+        summary: { ...summary, purpose, approach, limits },
         key_insights,
         droppedCount: body.droppedCount + validatedBrief.droppedCount,
       },

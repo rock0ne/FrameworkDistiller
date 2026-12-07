@@ -106,18 +106,30 @@ const SKIP =
   'button, svg, script, style, [aria-hidden="true"], [data-no-speak], .tabular-nums, input, select, textarea';
 const BLOCK = /^(P|LI|H[1-6]|DIV|SECTION|ARTICLE|BLOCKQUOTE|TR|DT|DD|OL|UL|FIGCAPTION)$/;
 
-/** Visible text of an element for speaking: skips buttons, icons and page chips; keeps sentence breaks. */
+/**
+ * Visible text of an element for speaking: skips buttons, icons and page chips; keeps
+ * sentence breaks. An element with data-speak-as is spoken as that text instead, even
+ * when it is otherwise skipped: confidence badges ("not confirmed", "no source page",
+ * "check the page") use it so a warning is heard with its line (review of 1.0.2, finding 4).
+ */
 export function speakableTextOf(root: Element): string {
   const parts: string[] = [];
   const walk = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
+    if (node.nodeType === 3) {
       parts.push(node.textContent ?? '');
       return;
     }
-    if (!(node instanceof Element) || node.matches(SKIP)) return;
-    const block = BLOCK.test(node.tagName);
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const speakAs = el.getAttribute('data-speak-as');
+    if (speakAs) {
+      parts.push(` ${speakAs} `);
+      return;
+    }
+    if (el.matches(SKIP)) return;
+    const block = BLOCK.test(el.tagName);
     if (block) parts.push('\n');
-    node.childNodes.forEach(walk);
+    el.childNodes.forEach(walk);
     if (block) parts.push('\n');
   };
   root.childNodes.forEach(walk);

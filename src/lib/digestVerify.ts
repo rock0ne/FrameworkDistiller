@@ -15,7 +15,9 @@ export type VerifySection =
   | 'tldr'
   | 'start_with'
   | 'purpose'
-  | 'approach';
+  | 'approach'
+  | 'limit'
+  | 'chapter_map';
 
 export interface VerifyUnit {
   id: string;
@@ -46,12 +48,17 @@ export interface VerifyCounts {
   fixedCount: number;
   removedCount: number;
   unverifiedCount: number;
+  /** Of unverifiedCount: rejected by the check but still shown, marked (review of 1.0.2). */
+  rejectedKeptCount: number;
 }
 
-/** A correction is usable only if it supplies a non-empty value for every field. */
+/**
+ * A correction is usable only if it supplies a non-empty value for every field. A single
+ * character is a valid value (an exact value corrected from "1" to "0"; review of 1.0.2).
+ */
 export function isCompleteFix(original: Record<string, string>, fixed: Record<string, string> | null | undefined): boolean {
   if (!fixed) return false;
-  return Object.keys(original).every((k) => typeof fixed[k] === 'string' && fixed[k].trim().length >= 2);
+  return Object.keys(original).every((k) => typeof fixed[k] === 'string' && fixed[k].trim().length >= 1);
 }
 
 /**
@@ -100,7 +107,7 @@ export async function verifyWithRecheck(
     else outcomes.set(u.id, { status: 'removed', reason: 'fix_rejected' });
   }
 
-  const counts: VerifyCounts = { modelChecked: first.size, supportedCount: 0, fixedCount: 0, removedCount: 0, unverifiedCount: 0 };
+  const counts: VerifyCounts = { modelChecked: first.size, supportedCount: 0, fixedCount: 0, removedCount: 0, unverifiedCount: 0, rejectedKeptCount: 0 };
   for (const o of outcomes.values()) {
     if (o.status === 'supported') counts.supportedCount += 1;
     else if (o.status === 'fixed') counts.fixedCount += 1;
@@ -144,6 +151,21 @@ export function addCounts(a: VerifyCounts, b: VerifyCounts): VerifyCounts {
     fixedCount: a.fixedCount + b.fixedCount,
     removedCount: a.removedCount + b.removedCount,
     unverifiedCount: a.unverifiedCount + b.unverifiedCount,
+    rejectedKeptCount: a.rejectedKeptCount + b.rejectedKeptCount,
+  };
+}
+
+/**
+ * Records that an item the check removed is shown anyway, marked as not confirmed (the
+ * point, or a purpose/start line with no checked fallback). The counts then match what
+ * the reader sees: one fewer removed, one more shown-but-rejected (review of 1.0.2).
+ */
+export function keepRejected(counts: VerifyCounts): VerifyCounts {
+  return {
+    ...counts,
+    removedCount: counts.removedCount - 1,
+    unverifiedCount: counts.unverifiedCount + 1,
+    rejectedKeptCount: counts.rejectedKeptCount + 1,
   };
 }
 
