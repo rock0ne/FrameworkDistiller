@@ -16,3 +16,6 @@ desktop/release/
 # Kokoro offline voice files (444 MB) are too big for git; see public/kokoro/README.md
 public/kokoro/*
 !public/kokoro/README.md
+# The Android app's native voice (about 380 MB) is put in place by android/native-voice.sh
+android/app/src/main/jniLibs/
+android/app/src/main/assets/kokoro-native/

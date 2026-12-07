@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppNotifyPlugin.class);
         registerPlugin(SecureKeysPlugin.class);
+        registerPlugin(NativeVoicePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

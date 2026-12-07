@@ -10,6 +10,8 @@ import { defineConfig } from 'vite';
 // The app version shown in Settings comes from the desktop package (kept in step with Android).
 const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'desktop/package.json'), 'utf8')).version;
 
+let outDir: string | undefined;
+
 const shim = (f: string) => path.resolve(__dirname, 'mobile/shims', f);
 
 export default defineConfig({
@@ -21,6 +23,18 @@ export default defineConfig({
       transformIndexHtml: {
         order: 'pre',
         handler: (html: string) => html.replace('/src/main.tsx', '/mobile/bootstrap.ts'),
+      },
+    },
+    {
+      // 1.0.5: Android speaks with the native voice (NativeVoicePlugin), so the WebView copy of
+      // Kokoro in public/kokoro (444 MB) is left out of the app.
+      name: 'android-no-web-kokoro',
+      apply: 'build',
+      writeBundle(options) {
+        outDir = options.dir;
+      },
+      closeBundle() {
+        if (outDir) fs.rmSync(path.join(outDir, 'kokoro'), { recursive: true, force: true });
       },
     },
   ],

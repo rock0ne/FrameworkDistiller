@@ -6,6 +6,25 @@
 // took too long to start). Sending several at once made them share the single thread, so
 // the sentence you were waiting for finished only when the ones after it did. A request
 // whose reader was stopped is dropped before it reaches the worker.
+//
+// 1.0.5: on Android the voice runs natively instead (nativeVoice.ts, NativeVoicePlugin), with
+// 4 CPU threads rather than the WebView's one. The Android app no longer carries the web copy.
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { createNativeVoice, type NativeVoice, type NativeVoiceBridge } from './nativeVoice';
+
+let native: NativeVoice | null | undefined;
+function nativeVoice(): NativeVoice | null {
+  if (native === undefined) {
+    native =
+      Capacitor.getPlatform() === 'android'
+        ? createNativeVoice(registerPlugin<NativeVoiceBridge>('NativeVoice'), async (text, accent) =>
+            (await import('./phonemes')).textToPhonemes(text, accent),
+          )
+        : null;
+  }
+  return native;
+}
+
 let worker: Worker | null = null;
 let nextId = 1;
 
@@ -73,15 +92,21 @@ function call(msg: Record<string, unknown>, signal?: AbortSignal): Promise<Blob>
 
 /** Speaks text with a Kokoro voice (e.g. 'af_heart') on this device; returns a WAV blob. */
 export function kokoroSpeak(text: string, voice: string, signal?: AbortSignal): Promise<Blob> {
+  const n = nativeVoice();
+  if (n) return n.speak(text, voice, signal);
   return call({ type: 'speak', text, voice, speed: 1 }, signal);
 }
 
 /** Loads the voice model (and, for one tiny sentence, warms it up); reports the engine used. */
 export function kokoroWarm(engine?: 'gpu-fp32' | 'cpu-q8'): Promise<Blob> {
+  const n = nativeVoice();
+  if (n) return n.warm();
   return call({ type: 'warm', engine });
 }
 
 /** Test hook: how many requests are waiting, and whether one is in the worker. */
 export function kokoroQueueState(): { waiting: number; running: boolean } {
+  const n = nativeVoice();
+  if (n) return n.queueState();
   return { waiting: queue.length, running: Boolean(running) };
 }
