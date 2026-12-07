@@ -1,6 +1,7 @@
 // RSS / Atom security feeds. Feeds and their latest items are kept on this device.
 // Windows fetches through the app's local server; Android fetches natively (no browser CORS limits).
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { assertPublicUrl, OutboundFetchError } from './safeFetch';
 
 export interface FeedSource {
   id: string;
@@ -74,18 +75,65 @@ export function normaliseFeedUrl(input: string): string {
   return parsed.href;
 }
 
-async function fetchFeedText(url: string): Promise<string> {
-  if (Capacitor.isNativePlatform()) {
-    const res = await CapacitorHttp.get({
-      url,
+/** The part of CapacitorHttp used here, so the guarded native fetch can be tested. */
+export interface NativeHttp {
+  get(options: {
+    url: string;
+    headers?: Record<string, string>;
+    responseType?: 'text';
+    connectTimeout?: number;
+    readTimeout?: number;
+    disableRedirects?: boolean;
+  }): Promise<{ status: number; headers: Record<string, string>; data: unknown; url?: string }>;
+}
+
+export const FEED_MAX_BYTES = 5 * 1024 * 1024;
+const FEED_MAX_REDIRECTS = 5;
+
+const headerValue = (headers: Record<string, string> | undefined, name: string) => {
+  if (!headers) return undefined;
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+  return key ? headers[key] : undefined;
+};
+
+/**
+ * Android feed fetch with the same safeguards as the Windows server route (review of 1.0.1,
+ * finding 5): the address and every redirect hop must be public http(s), redirects are
+ * followed by hand, and the response is refused above 5 MB. Android has no DNS API in the
+ * WebView, so host names are checked by name and IP literal only.
+ */
+export async function fetchFeedNative(url: string, http: NativeHttp): Promise<string> {
+  let current = new URL(url);
+  for (let hop = 0; ; hop++) {
+    await assertPublicUrl(current);
+    const res = await http.get({
+      url: current.href,
       headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
       responseType: 'text',
       connectTimeout: 15000,
       readTimeout: 20000,
+      disableRedirects: true,
     });
+    if (res.status >= 300 && res.status < 400) {
+      const location = headerValue(res.headers, 'location');
+      if (!location) throw new Error(`Feed returned HTTP ${res.status} without a new address.`);
+      if (hop >= FEED_MAX_REDIRECTS) throw new OutboundFetchError('The feed redirected too many times.', 'too_many_redirects');
+      current = new URL(location, current);
+      continue;
+    }
     if (res.status < 200 || res.status >= 300) throw new Error(`Feed returned HTTP ${res.status}.`);
-    return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+    const declared = Number(headerValue(res.headers, 'content-length') || '0');
+    if (declared > FEED_MAX_BYTES) throw new OutboundFetchError('The feed is larger than 5 MB.', 'too_large');
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+    if (new TextEncoder().encode(text).length > FEED_MAX_BYTES) {
+      throw new OutboundFetchError('The feed is larger than 5 MB.', 'too_large');
+    }
+    return text;
   }
+}
+
+async function fetchFeedText(url: string): Promise<string> {
+  if (Capacitor.isNativePlatform()) return fetchFeedNative(url, CapacitorHttp as unknown as NativeHttp);
   const res = await fetch('/api/feed', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -162,34 +210,67 @@ export async function fetchFeed(feed: FeedSource): Promise<{ title: string; item
   return parseFeed(await fetchFeedText(feed.url), feed);
 }
 
+export interface FeedFetchResult {
+  sourceId: string;
+  fetchedAt: number;
+  title?: string;
+  items?: FeedItem[];
+  error?: string;
+}
+
+/** Fetches every feed. Nothing is merged here: see mergeFeedResults. */
+export async function fetchAllFeeds(sources: FeedSource[]): Promise<FeedFetchResult[]> {
+  return Promise.all(
+    sources.map(async (s): Promise<FeedFetchResult> => {
+      try {
+        const { title, items } = await fetchFeed(s);
+        return { sourceId: s.id, fetchedAt: Date.now(), title, items };
+      } catch (err) {
+        return { sourceId: s.id, fetchedAt: Date.now(), error: err instanceof Error ? err.message : 'Could not load this feed.' };
+      }
+    })
+  );
+}
+
+/**
+ * Merges fetched results into the LATEST feed state, not the state from when the refresh
+ * began (review of 1.0.1: a refresh could undo a removal or a "mark read" made meanwhile).
+ * Feeds removed during the refresh stay removed; read flags and first-seen times come from
+ * the latest items. Returns the merged lists and the items not seen before.
+ */
+export function mergeFeedResults(
+  latestSources: FeedSource[],
+  latestItems: FeedItem[],
+  results: FeedFetchResult[]
+): { sources: FeedSource[]; items: FeedItem[]; newItems: FeedItem[] } {
+  const byId = new Map(results.map((r) => [r.sourceId, r]));
+  const known = new Map(latestItems.map((i) => [i.id, i]));
+  const newItems: FeedItem[] = [];
+  const sources = latestSources.map((s) => {
+    const r = byId.get(s.id);
+    if (!r) return s;
+    if (r.error !== undefined) return { ...s, lastError: r.error };
+    for (const item of r.items ?? []) {
+      const prev = known.get(item.id);
+      if (prev) {
+        known.set(item.id, { ...item, firstSeenAt: prev.firstSeenAt, read: prev.read });
+      } else {
+        known.set(item.id, item);
+        // A feed's first load is not "new"; only later arrivals are announced.
+        if (s.lastFetchedAt) newItems.push(item);
+      }
+    }
+    return { ...s, title: s.title || r.title || s.title, lastFetchedAt: r.fetchedAt, lastError: undefined };
+  });
+  const liveIds = new Set(sources.map((s) => s.id));
+  const items = [...known.values()].filter((i) => liveIds.has(i.feedId));
+  return { sources, items, newItems };
+}
+
 /** Refreshes every feed; returns the merged list and the items not seen before. */
 export async function refreshAllFeeds(
   sources: FeedSource[],
   existing: FeedItem[]
 ): Promise<{ sources: FeedSource[]; items: FeedItem[]; newItems: FeedItem[] }> {
-  const known = new Map(existing.map((i) => [i.id, i]));
-  const newItems: FeedItem[] = [];
-  const updatedSources = await Promise.all(
-    sources.map(async (s) => {
-      try {
-        const { title, items } = await fetchFeed(s);
-        for (const item of items) {
-          const prev = known.get(item.id);
-          if (prev) {
-            known.set(item.id, { ...item, firstSeenAt: prev.firstSeenAt, read: prev.read });
-          } else {
-            known.set(item.id, item);
-            // A feed's first load is not "new"; only later arrivals are announced.
-            if (s.lastFetchedAt) newItems.push(item);
-          }
-        }
-        return { ...s, title: s.title || title, lastFetchedAt: Date.now(), lastError: undefined };
-      } catch (err) {
-        return { ...s, lastError: err instanceof Error ? err.message : 'Could not load this feed.' };
-      }
-    })
-  );
-  const liveIds = new Set(sources.map((s) => s.id));
-  const items = [...known.values()].filter((i) => liveIds.has(i.feedId));
-  return { sources: updatedSources, items, newItems };
+  return mergeFeedResults(sources, existing, await fetchAllFeeds(sources));
 }

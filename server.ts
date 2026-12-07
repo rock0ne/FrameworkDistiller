@@ -20,6 +20,8 @@ import {
 } from './src/lib/textClean.ts';
 import {
   CHAPTER_TYPE_TEMPLATES,
+  condenseChapterNotesForSynthesis,
+  fitArraysToBudget,
   fuzzyQuoteMatchesPages,
   isMostlySymbolsOrNonWords,
   scorePageTextQuality,
@@ -2083,6 +2085,11 @@ ${chapterText.slice(0, 78000)}
           ? `\n\n--- FULL BOOK TEXT (WITH [[p.N]] PAGE MARKERS) ---\n${fullBookText.slice(0, 420000)}`
           : '';
 
+      // Never cut the notes JSON mid-way (later chapters used to vanish): condense evenly
+      // so every chapter keeps its most important notes. The client already does this; this
+      // is the guard for other callers.
+      const condensedNotes = condenseChapterNotesForSynthesis(chapterNotes, 180_000);
+
       const ai = getGenAIClient();
       const prompt = `You are writing the Digest of a ${bookType} book ("${bookTitle}") for a busy reader. After reading it, they should know
 what they would have taken from the whole book.
@@ -2120,7 +2127,7 @@ Rules:
 ${JSON.stringify(chapters)}
 
 --- ALL CHAPTER NOTES (JSON) ---
-${JSON.stringify(chapterNotes).slice(0, 180000)}${missesBlock}${fullTextBlock}`;
+${JSON.stringify(condensedNotes.notes)}${missesBlock}${fullTextBlock}`;
 
       const response = await generateContentResilient(ai, {
         contents: prompt,
@@ -2249,26 +2256,49 @@ ${JSON.stringify(chapterNotes).slice(0, 180000)}${missesBlock}${fullTextBlock}`;
       const ai = getGenAIClient();
       const batch = items.slice(0, 10) as Array<{
         id: string;
-        itemText: string;
+        fields?: Record<string, string>;
+        itemText?: string;
         exact?: string | null;
         pages: number[];
         pageContext: string;
       }>;
 
+      // Every reader-facing field of the item is checked, and a correction must restate all
+      // of them, so a fix can never leave the old claim, value or condition in another field.
+      const fieldsOf = (it: (typeof batch)[number]): Record<string, string> => {
+        if (it.fields && typeof it.fields === 'object' && Object.keys(it.fields).length > 0) return it.fields;
+        const legacy: Record<string, string> = { text: String(it.itemText || '') };
+        if (it.exact) legacy.exact = String(it.exact);
+        return legacy;
+      };
+
       const blocks = batch
-        .map(
-          (it, idx) =>
-            `### ITEM ${idx + 1} (id: "${it.id}")\nDigest item: ${it.itemText}${
-              it.exact ? `\nExact value: ${it.exact}` : ''
-            }\nCited pages: ${JSON.stringify(it.pages)}\nPage text:\n${it.pageContext.slice(0, 4200)}`
-        )
+        .map((it, idx) => {
+          const fields = fieldsOf(it);
+          const fieldLines = Object.entries(fields)
+            .map(([k, v]) => `  ${k}: ${String(v)}`)
+            .join('\n');
+          return `### ITEM ${idx + 1} (id: "${it.id}")
+Fields:
+${fieldLines}
+Field names: ${JSON.stringify(
+            Object.keys(fields)
+          )}
+Cited pages: ${JSON.stringify(it.pages)}
+Page text:
+${String(it.pageContext || '').slice(0, 16_500)}`;
+        })
         .join('\n\n---\n\n');
 
-      const prompt = `For EACH item below, page text (with [[p.N]] markers) and one digest item are given.
-Does the page text support the item, including every exact number, command, ID, and name?
-Return JSON: {"results": [{"id": string, "verdict": "supported"|"partly"|"not_supported", "fix": string|null}]}
-If "partly", give a corrected item in "fix" that the page fully supports. If "supported", set "fix" to null.
-Allow for minor OCR spacing differences when checking exactness.
+      const prompt = `For EACH item below you get the page text (with [[p.N]] markers) and every field of one digest item.
+Check EVERY field against the page text: claims, explanations, numbers, units, thresholds, durations, commands, IDs,
+versions, names, conditions ("when"), negations, and any advice on why or how to apply it.
+Return JSON: {"results": [{"id": string, "verdict": "supported"|"partly"|"not_supported", "fixed_fields": [{"name": string, "value": string}]}]}
+- "supported": every field is supported by the page. fixed_fields = [].
+- "partly" or "not_supported": if a corrected version of the WHOLE item is fully supported by the page, return it in
+  fixed_fields with one entry for EVERY field name listed for that item (same names), each rewritten so that no field
+  contradicts or goes beyond the page. If the page cannot support a corrected item, return fixed_fields = [].
+Allow only for minor OCR spacing differences; a changed number, unit, identifier or negation is NOT a spacing difference.
 
 ${blocks}`;
 
@@ -2276,7 +2306,7 @@ ${blocks}`;
         contents: prompt,
         config: {
           systemInstruction:
-            'You are a strict fact-checker verifying book digest items against their exact cited pages. Mark "supported" when accurate, "partly" with a precise fix when slightly overstated or missing precision, and "not_supported" when contradicted or absent from the cited page.',
+            'You are a strict fact-checker verifying book digest items against their exact cited pages. Check every field of every item. Corrections must restate every field of the item so nothing wrong is left behind.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2291,7 +2321,14 @@ ${blocks}`;
                       type: Type.STRING,
                       enum: ['supported', 'partly', 'not_supported'],
                     },
-                    fix: { type: Type.STRING, nullable: true },
+                    fixed_fields: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: { name: { type: Type.STRING }, value: { type: Type.STRING } },
+                        required: ['name', 'value'],
+                      },
+                    },
                   },
                   required: ['id', 'verdict'],
                 },
@@ -2303,10 +2340,19 @@ ${blocks}`;
       });
 
       const parsed = safeParseJson<{
-        results?: Array<{ id: string; verdict: 'supported' | 'partly' | 'not_supported'; fix?: string | null }>;
+        results?: Array<{
+          id: string;
+          verdict: 'supported' | 'partly' | 'not_supported';
+          fixed_fields?: Array<{ name: string; value: string }>;
+        }>;
       }>(response.text ?? '{}', 'Stage 3 verification');
 
-      return res.json({ results: parsed.results || [] });
+      const results = (parsed.results || []).map((r) => {
+        const fixed: Record<string, string> = {};
+        for (const f of r.fixed_fields || []) if (f && typeof f.name === 'string') fixed[f.name] = String(f.value ?? '');
+        return { id: r.id, verdict: r.verdict, fixedFields: Object.keys(fixed).length > 0 ? fixed : null };
+      });
+      return res.json({ results });
     } catch (err) {
       const { status, message } = formatApiError(err);
       return res.status(status).json({ error: message });
@@ -2459,7 +2505,11 @@ ${JSON.stringify(otherBooks)}`;
       }
 
       const ai = getGenAIClient();
-      const digestStr = JSON.stringify(digestJson).slice(0, 65000);
+      // Whole entries are dropped from the end of the lowest-priority lists if needed;
+      // the JSON is never cut part-way through an item.
+      const digestStr = JSON.stringify(
+        fitArraysToBudget(digestJson ?? {}, ['watch_out', 'do', 'details', 'core_ideas', 'chapter_map'], 65_000).value
+      );
       const fullTextSlice =
         typeof fullBookText === 'string' && fullBookText.trim().length > 0
           ? `\n\n--- FULL BOOK TEXT FOR EXACT PAGE VERIFICATION (WITH [[p.N]] MARKERS) ---\n${fullBookText.slice(0, 260000)}`

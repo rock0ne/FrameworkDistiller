@@ -4,7 +4,6 @@ import type {
   DigestChapterDef,
   DigestCoverageQuestion,
   DigestCrossBookLink,
-  DigestKeyInsight,
   DigestVerificationSummary,
   StudyDocument,
 } from '../types';
@@ -19,7 +18,11 @@ import {
   normalizeAndSplitChapters,
   prepareBookPages,
   validateBriefPackDeterministic,
+  condenseChapterNotesForSynthesis,
+  fitArraysToBudget,
 } from './digestPipeline';
+import { addCounts, applyOutcomes, buildPageContext, isChecked, verifyWithRecheck } from './digestVerify';
+import type { VerifyFn, VerifyUnit, VerifyVerdict } from './digestVerify';
 import type { ChapterNotesResult, PreparedPage } from './digestPipeline';
 
 export interface DigestBuildProgress {
@@ -65,15 +68,6 @@ interface SynthesizeApiResponse {
   modelUsed?: string;
 }
 
-interface VerifyBatchItemInput {
-  id: string;
-  section: 'core_ideas' | 'details' | 'do' | 'watch_out' | 'key_insights';
-  itemText: string;
-  exact?: string | null;
-  pages: number[];
-  pageContext: string;
-}
-
 interface BriefPackApiResponse {
   tldr: {
     lines: Array<{ text: string; pages: number[] }>;
@@ -99,7 +93,7 @@ interface VerifyBatchApiResponse {
   results: Array<{
     id: string;
     verdict: 'supported' | 'partly' | 'not_supported';
-    fix: string | null;
+    fixedFields?: Record<string, string> | null;
   }>;
 }
 
@@ -119,17 +113,6 @@ interface CrossLinksApiResponse {
 
 function getPageRange(pages: PreparedPage[], startPage: number, endPage: number): PreparedPage[] {
   return pages.filter((p) => p.pageNumber >= startPage && p.pageNumber <= endPage);
-}
-
-function buildPageLookupText(pageMap: Map<number, PreparedPage>, citedPages: number[]): string {
-  const parts: string[] = [];
-  for (const pNum of citedPages.slice(0, 4)) {
-    const page = pageMap.get(pNum);
-    if (page) {
-      parts.push(`[[p.${page.pageNumber}]]\n${page.text.slice(0, 4500)}`);
-    }
-  }
-  return parts.join('\n\n');
 }
 
 async function runWithConcurrency<T, R>(
@@ -298,6 +281,18 @@ export async function buildBookDigestPipeline(params: {
   const runSynthesis = async (
     coverageMisses?: Array<{ question: string; answer_from_book: string; page: number }>
   ) => {
+    // When the notes are too long for one request, every chapter keeps its most important
+    // notes instead of the later chapters being cut off (review of 1.0.1, finding 3).
+    const condensed = condenseChapterNotesForSynthesis(
+      chapterNotesList.map((cn) => ({
+        chapter: cn.chapter,
+        start_page: cn.startPage,
+        end_page: cn.endPage,
+        type: cn.chapterType,
+        items: cn.items as unknown as Array<Record<string, unknown> & { importance?: number }>,
+      })),
+      170_000
+    );
     const synthRes = await safeFetchJson<SynthesizeApiResponse>(
       '/api/digest/synthesize',
       {
@@ -310,13 +305,7 @@ export async function buildBookDigestPipeline(params: {
           purpose: classifyRes.purpose || '',
           targetWords,
           chapters,
-          chapterNotes: chapterNotesList.map((cn) => ({
-            chapter: cn.chapter,
-            start_page: cn.startPage,
-            end_page: cn.endPage,
-            type: cn.chapterType,
-            items: cn.items,
-          })),
+          chapterNotes: condensed.notes,
           fullBookText,
           coverageMisses,
         }),
@@ -325,157 +314,24 @@ export async function buildBookDigestPipeline(params: {
     );
 
     const base = applyDeterministicVerification(synthRes.digest, pages, chapters);
-    return { base, modelUsed: synthRes.modelUsed || 'gemini-4-hydrogen' };
+    return { base, modelUsed: synthRes.modelUsed || 'gemini-4-hydrogen', synthesisInput: condensed.report };
   };
 
-  // TL;DR, Summary and Key Insights are written only AFTER the body has been checked
-  // against the pages, so a claim the verifier removed cannot survive in the brief
-  // (review P0 item 5: "summaries generated before verification").
-  const buildBriefFromVerified = async (verified: BodyDigest) => {
-    emit({
-      stage: 2,
-      label: 'Stage 2 · Writing TL;DR, Summary & Key Insights',
-      detail: 'Synthesizing 30-second brief, 5-minute structured summary, and 7–12 non-obvious insights…',
-      percent: 62,
-    });
-
-    const briefPackRes = await safeFetchJson<BriefPackApiResponse>(
-      '/api/digest/brief-pack',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bookTitle: document.title,
-          digestJson: {
-            point: verified.point,
-            core_ideas: verified.core_ideas.map((c) => ({
-              claim: c.claim,
-              reasoning: c.reasoning,
-              pages: c.pages,
-            })),
-            details: verified.details.map((d) => ({
-              text: d.text,
-              exact: d.exact,
-              pages: d.pages,
-            })),
-            do: verified.do.map((a) => ({ action: a.action, when: a.when, pages: a.pages })),
-            watch_out: verified.watch_out.map((w) => ({ text: w.text, pages: w.pages })),
-            chapter_map: verified.chapter_map,
-          },
-          fullBookText,
-        }),
-      },
-      { timeoutMs: 110_000, retries: 1 }
-    );
-
-    const validatedBrief = validateBriefPackDeterministic(
-      briefPackRes,
-      document.title,
-      pages,
-      verified.point,
-      verified.core_ideas
-    );
-
-    // Attach optional 3-5 sentence per-chapter summary onto chapter_map entries
-    const enrichedChapterMap = verified.chapter_map.map((cm) => ({
-      ...cm,
-      chapter_summary:
-        validatedBrief.chapterSummariesByTitle.get(cm.chapter.toLowerCase()) ?? cm.chapter_summary,
-    }));
-
-    return {
-      ...verified,
-      chapter_map: enrichedChapterMap,
-      tldr: validatedBrief.tldr,
-      summary: validatedBrief.summary,
-      key_insights: validatedBrief.key_insights,
-      droppedCount: verified.droppedCount + validatedBrief.droppedCount,
-    };
-  };
-
-  // --- STAGE 3: Model Verification against source pages (Prompt D) ---
-  // scope 'body' checks core ideas, details, actions and watch-outs; scope 'insights'
-  // checks the key insights written afterwards from the verified body.
-  const runModelVerification = async <T extends BodyDigest & { key_insights?: DigestKeyInsight[] }>(
-    current: T,
-    scope: 'body' | 'insights'
-  ) => {
-    const toInput = (
-      id: string,
-      section: VerifyBatchItemInput['section'],
-      itemText: string,
-      itemPages: number[],
-      exact?: string | null
-    ): VerifyBatchItemInput => ({
-      id,
-      section,
-      itemText,
-      exact,
-      pages: itemPages,
-      pageContext: buildPageLookupText(pageMap, itemPages),
-    });
-
-    const itemsToVerify: VerifyBatchItemInput[] = [];
-    if (scope === 'body') {
-      // ALL Core-depth items across core_ideas, details, do, watch_out …
-      for (const ci of current.core_ideas) {
-        itemsToVerify.push(toInput(ci.id, 'core_ideas', `${ci.claim} ${ci.reasoning}`, ci.pages));
-      }
-      for (const dt of current.details.filter((d) => d.depth === 'core')) {
-        itemsToVerify.push(toInput(dt.id, 'details', dt.text, dt.pages, dt.exact));
-      }
-      for (const ac of current.do.filter((a) => a.depth === 'core')) {
-        itemsToVerify.push(toInput(ac.id, 'do', `${ac.action} (When: ${ac.when})`, ac.pages));
-      }
-      for (const wo of current.watch_out.filter((w) => w.depth === 'core')) {
-        itemsToVerify.push(toInput(wo.id, 'watch_out', wo.text, wo.pages));
-      }
-      // … plus a sample of Full-depth items (up to 6). The rest stay marked unverified.
-      for (const dt of current.details.filter((d) => d.depth === 'full').slice(0, 3)) {
-        itemsToVerify.push(toInput(dt.id, 'details', dt.text, dt.pages, dt.exact));
-      }
-      for (const ac of current.do.filter((a) => a.depth === 'full').slice(0, 2)) {
-        itemsToVerify.push(toInput(ac.id, 'do', `${ac.action} (When: ${ac.when})`, ac.pages));
-      }
-      for (const wo of current.watch_out.filter((w) => w.depth === 'full').slice(0, 1)) {
-        itemsToVerify.push(toInput(wo.id, 'watch_out', wo.text, wo.pages));
-      }
-    } else {
-      for (const ki of current.key_insights ?? []) {
-        itemsToVerify.push(
-          toInput(ki.id, 'key_insights', `${ki.insight} ${ki.why_it_matters} ${ki.apply_it}`, ki.pages)
-        );
-      }
-    }
-
-    // Items with no cited page have no page text to check against; they stay unverified.
-    const queue = itemsToVerify.filter((it) => it.pageContext.length > 0);
-
-    // Send in batches of 8 items so each HTTP call is fast and gateway-safe
-    const batches: VerifyBatchItemInput[][] = [];
-    for (let i = 0; i < queue.length; i += 8) {
-      batches.push(queue.slice(i, i + 8));
-    }
-
-    const verdicts = new Map<
-      string,
-      { verdict: 'supported' | 'partly' | 'not_supported'; fix: string | null }
-    >();
-
+  // --- STAGE 3: page-grounded verification (Prompt D) ---------------------------------
+  // Review of 1.0.1, findings 1 and 2: every body item is checked (no sampling), a fix
+  // must restate the whole item and is re-checked, and only checked items are given to
+  // the brief writer. The TL;DR, summary and key insights are then checked as well.
+  const verifyFn: VerifyFn = async (units) => {
+    const verdicts = new Map<string, VerifyVerdict>();
+    const batches: VerifyUnit[][] = [];
+    for (let i = 0; i < units.length; i += 8) batches.push(units.slice(i, i + 8));
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       emit({
         stage: 3,
-        label:
-          scope === 'body'
-            ? `Stage 3 · Verifying claims against pages (${bIdx + 1}/${Math.max(1, batches.length)})`
-            : `Stage 3 · Verifying key insights (${bIdx + 1}/${Math.max(1, batches.length)})`,
-        detail: `Checking ${queue.length} digest items against their cited pages…`,
-        percent:
-          scope === 'body'
-            ? 60 + Math.round(((bIdx + 1) / Math.max(1, batches.length)) * 10)
-            : 76 + Math.round(((bIdx + 1) / Math.max(1, batches.length)) * 4),
+        label: `Stage 3 · Checking against the pages (${bIdx + 1}/${batches.length})`,
+        detail: `Checking ${units.length} digest items, every field, against their cited pages…`,
+        percent: 60 + Math.round(((bIdx + 1) / batches.length) * 18),
       });
-
       try {
         const res = await safeFetchJson<VerifyBatchApiResponse>(
           '/api/digest/verify',
@@ -487,92 +343,167 @@ export async function buildBookDigestPipeline(params: {
           { timeoutMs: 95_000, retries: 1 }
         );
         for (const r of res.results || []) {
-          verdicts.set(r.id, { verdict: r.verdict, fix: r.fix ?? null });
+          verdicts.set(r.id, { verdict: r.verdict, fixedFields: r.fixedFields ?? null });
         }
       } catch {
-        // Keep items unverified rather than aborting entire digest if one verify batch blips
+        // A failed batch leaves its items without a verdict: they stay visibly unverified.
       }
     }
+    return verdicts;
+  };
 
-    let supportedCount = 0;
-    let fixedCount = 0;
-    let removedCount = 0;
-    let unverifiedCount = 0;
+  const pageTextOf = (n: number) => pageMap.get(n)?.text;
+  const unit = (id: string, section: VerifyUnit['section'], fields: Record<string, string>, itemPages: number[]): VerifyUnit => {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(fields)) if (typeof v === 'string' && v.trim()) clean[k] = v;
+    return { id, section, fields: clean, pages: itemPages, pageContext: buildPageContext(pageTextOf, itemPages) };
+  };
 
-    const processList = <I extends { id: string; verificationStatus?: 'supported' | 'fixed' | 'unverified' }>(
-      list: I[],
-      applyFix: (item: I, fix: string) => I
-    ): I[] => {
-      const next: I[] = [];
-      for (const item of list) {
-        const v = verdicts.get(item.id);
-        if (!v) {
-          // Not checked by the model (no verdict, no page, or outside the sample).
-          unverifiedCount += 1;
-          next.push({ ...item, verificationStatus: 'unverified' });
-          continue;
-        }
-        if (v.verdict === 'supported') {
-          supportedCount += 1;
-          next.push({ ...item, verificationStatus: 'supported' });
-        } else if (v.fix && v.fix.trim().length >= 12 && (v.verdict === 'partly' || v.verdict === 'not_supported')) {
-          fixedCount += 1;
-          next.push({ ...applyFix(item, v.fix.trim()), verificationStatus: 'fixed' });
-        } else if (v.verdict === 'not_supported') {
-          removedCount += 1;
-        } else {
-          unverifiedCount += 1;
-          next.push({ ...item, verificationStatus: 'unverified' });
-        }
-      }
-      return next;
-    };
+  const verifyBody = async (base: BodyDigest) => {
+    const units: VerifyUnit[] = [
+      unit('point', 'point', { text: base.point.text }, base.point.pages),
+      ...base.core_ideas.map((c) => unit(c.id, 'core_ideas', { claim: c.claim, reasoning: c.reasoning }, c.pages)),
+      ...base.details.map((d) => unit(d.id, 'details', { text: d.text, exact: d.exact ?? '' }, d.pages)),
+      ...base.do.map((a) => unit(a.id, 'do', { action: a.action, when: a.when }, a.pages)),
+      ...base.watch_out.map((w) => unit(w.id, 'watch_out', { text: w.text }, w.pages)),
+    ];
+    const { outcomes, counts } = await verifyWithRecheck(units, verifyFn);
 
-    let updated: T = current;
-    if (scope === 'body') {
-      const nextCoreIdeas = processList(current.core_ideas, (ci, fix) => ({ ...ci, reasoning: fix }));
-      // Re-ensure first 5 core ideas have depth 'brief' after any removals
-      const briefTarget = Math.min(5, nextCoreIdeas.length);
-      nextCoreIdeas.forEach((ci, idx) => {
-        ci.depth = idx < briefTarget ? 'brief' : 'core';
-      });
-      updated = {
-        ...current,
-        core_ideas: nextCoreIdeas,
-        details: processList(current.details, (dt, fix) => ({ ...dt, text: fix })),
-        do: processList(current.do, (ac, fix) => ({ ...ac, action: fix })),
-        watch_out: processList(current.watch_out, (wo, fix) => ({ ...wo, text: fix })),
-      };
-    } else if (current.key_insights) {
-      updated = {
-        ...current,
-        key_insights: processList(current.key_insights, (ki, fix) => ({ ...ki, insight: fix })).map(
-          (ki, idx) => ({ ...ki, rank: idx + 1 })
-        ),
-      };
-    }
+    const pointOutcome = outcomes.get('point');
+    // A point the verifier rejects is kept but marked: it frames the whole digest, and the
+    // reader is told it could not be confirmed.
+    const point: BodyDigest['point'] =
+      pointOutcome && pointOutcome.status !== 'removed'
+        ? { ...base.point, text: pointOutcome.fields.text ?? base.point.text, verificationStatus: pointOutcome.status }
+        : { ...base.point, verificationStatus: 'unverified' };
+
+    const core_ideas = applyOutcomes(
+      base.core_ideas,
+      (c) => c.id,
+      (c, f) => ({ ...c, claim: f.claim ?? c.claim, reasoning: f.reasoning ?? c.reasoning }),
+      outcomes
+    );
+    const briefTarget = Math.min(5, core_ideas.length);
+    core_ideas.forEach((ci, idx) => {
+      ci.depth = idx < briefTarget ? 'brief' : 'core';
+    });
 
     return {
-      updated,
-      counts: { modelChecked: verdicts.size, supportedCount, fixedCount, removedCount, unverifiedCount },
+      body: {
+        ...base,
+        point,
+        core_ideas,
+        details: applyOutcomes(
+          base.details,
+          (d) => d.id,
+          (d, f) => ({ ...d, text: f.text ?? d.text, exact: d.exact ? (f.exact ?? d.exact) : d.exact }),
+          outcomes
+        ),
+        do: applyOutcomes(base.do, (a) => a.id, (a, f) => ({ ...a, action: f.action ?? a.action, when: f.when ?? a.when }), outcomes),
+        watch_out: applyOutcomes(base.watch_out, (w) => w.id, (w, f) => ({ ...w, text: f.text ?? w.text }), outcomes),
+      },
+      counts,
     };
   };
 
-  const combineVerification = (
-    body: { modelChecked: number; supportedCount: number; fixedCount: number; removedCount: number; unverifiedCount: number },
-    insights: { modelChecked: number; supportedCount: number; fixedCount: number; removedCount: number; unverifiedCount: number },
-    deterministicDropped: number
-  ): DigestVerificationSummary => ({
-    method: 'model',
-    deterministicDropped,
-    modelChecked: body.modelChecked + insights.modelChecked,
-    supportedCount: body.supportedCount + insights.supportedCount,
-    fixedCount: body.fixedCount + insights.fixedCount,
-    removedCount: body.removedCount + insights.removedCount,
-    unverifiedCount: body.unverifiedCount + insights.unverifiedCount,
-  });
+  // The brief writer receives ONLY checked items (supported or fixed-and-rechecked), with
+  // their status, plus chapter titles and page ranges. Unchecked items never reach it.
+  const buildBriefInput = (body: BodyDigest) => {
+    const input = {
+      point: isChecked(body.point) ? { text: body.point.text, pages: body.point.pages, status: body.point.verificationStatus } : null,
+      core_ideas: body.core_ideas.filter(isChecked).map((c) => ({ claim: c.claim, reasoning: c.reasoning, pages: c.pages, status: c.verificationStatus })),
+      details: body.details.filter(isChecked).map((d) => ({ text: d.text, exact: d.exact, pages: d.pages, status: d.verificationStatus })),
+      do: body.do.filter(isChecked).map((a) => ({ action: a.action, when: a.when, pages: a.pages, status: a.verificationStatus })),
+      watch_out: body.watch_out.filter(isChecked).map((w) => ({ text: w.text, pages: w.pages, status: w.verificationStatus })),
+      chapter_map: body.chapter_map.map((cm) => ({ chapter: cm.chapter, pages: cm.pages })),
+    };
+    return fitArraysToBudget(input, ['watch_out', 'do', 'details', 'core_ideas', 'chapter_map'], 60_000).value;
+  };
 
-  // Stage 2 → verify body → write brief from verified body → verify key insights.
+  const buildBriefFromVerified = async (body: BodyDigest) => {
+    emit({
+      stage: 2,
+      label: 'Stage 2 · Writing TL;DR, Summary & Key Insights',
+      detail: 'Writing the brief from checked items only…',
+      percent: 79,
+    });
+
+    const briefPackRes = await safeFetchJson<BriefPackApiResponse>(
+      '/api/digest/brief-pack',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookTitle: document.title, digestJson: buildBriefInput(body), fullBookText }),
+      },
+      { timeoutMs: 110_000, retries: 1 }
+    );
+
+    const checkedPoint = isChecked(body.point) ? body.point : { text: '', pages: [] as number[] };
+    const checkedIdeas = body.core_ideas.filter(isChecked);
+    const validatedBrief = validateBriefPackDeterministic(briefPackRes, document.title, pages, checkedPoint, checkedIdeas);
+
+    // Check every factual line of the brief against its cited pages.
+    const tldr = validatedBrief.tldr;
+    const summary = validatedBrief.summary;
+    const units: VerifyUnit[] = [
+      ...tldr.lines.map((l, i) => unit(`tldr-${i}`, 'tldr', { text: l.text }, l.pages)),
+      unit('start_with', 'start_with', { text: tldr.start_with.text }, tldr.start_with.pages),
+      unit('purpose', 'purpose', { text: summary.purpose.text }, summary.purpose.pages),
+      ...summary.approach.map((a, i) => unit(`approach-${i}`, 'approach', { part: a.part, text: a.text }, a.pages)),
+      ...validatedBrief.key_insights.map((k) =>
+        unit(k.id, 'key_insights', { insight: k.insight, why_it_matters: k.why_it_matters, apply_it: k.apply_it }, k.pages)
+      ),
+    ];
+    const { outcomes, counts } = await verifyWithRecheck(units, verifyFn);
+
+    const lines = applyOutcomes(tldr.lines, (_l, i) => `tldr-${i}`, (l, f) => ({ ...l, text: f.text ?? l.text }), outcomes);
+    const sw = outcomes.get('start_with');
+    const topIdea = checkedIdeas[0];
+    const start_with =
+      sw && sw.status !== 'removed'
+        ? { ...tldr.start_with, text: sw.fields.text ?? tldr.start_with.text, verificationStatus: sw.status }
+        : topIdea
+          ? { text: topIdea.claim, pages: topIdea.pages, ocrWarning: topIdea.ocrWarning, verificationStatus: topIdea.verificationStatus }
+          : { ...tldr.start_with, verificationStatus: 'unverified' as const };
+    const po = outcomes.get('purpose');
+    const purpose =
+      po && po.status !== 'removed'
+        ? { ...summary.purpose, text: po.fields.text ?? summary.purpose.text, verificationStatus: po.status }
+        : isChecked(body.point)
+          ? { text: body.point.text, pages: body.point.pages, ocrWarning: body.point.ocrWarning, verificationStatus: body.point.verificationStatus }
+          : { ...summary.purpose, verificationStatus: 'unverified' as const };
+    const approach = applyOutcomes(
+      summary.approach,
+      (_a, i) => `approach-${i}`,
+      (a, f) => ({ ...a, part: f.part ?? a.part, text: f.text ?? a.text }),
+      outcomes
+    );
+    const key_insights = applyOutcomes(
+      validatedBrief.key_insights,
+      (k) => k.id,
+      (k, f) => ({ ...k, insight: f.insight ?? k.insight, why_it_matters: f.why_it_matters ?? k.why_it_matters, apply_it: f.apply_it ?? k.apply_it }),
+      outcomes
+    ).map((k, idx) => ({ ...k, rank: idx + 1 }));
+
+    const enrichedChapterMap = body.chapter_map.map((cm) => ({
+      ...cm,
+      chapter_summary: validatedBrief.chapterSummariesByTitle.get(cm.chapter.toLowerCase()) ?? cm.chapter_summary,
+    }));
+
+    return {
+      digest: {
+        ...body,
+        chapter_map: enrichedChapterMap,
+        tldr: { lines, start_with },
+        summary: { ...summary, purpose, approach },
+        key_insights,
+        droppedCount: body.droppedCount + validatedBrief.droppedCount,
+      },
+      counts,
+    };
+  };
+
+  // Stage 2 → verify body (+recheck fixes) → brief from checked items → verify brief.
   const synthesizeVerifyAndBrief = async (
     coverageMisses?: Array<{ question: string; answer_from_book: string; page: number }>
   ) => {
@@ -583,17 +514,18 @@ export async function buildBookDigestPipeline(params: {
       percent: 56,
     });
     const synth = await runSynthesis(coverageMisses);
-    const bodyCheck = await runModelVerification(synth.base, 'body');
-    const withBrief = await buildBriefFromVerified(bodyCheck.updated);
-    const insightCheck = await runModelVerification(withBrief, 'insights');
-    return {
-      verified: insightCheck.updated,
-      modelUsed: synth.modelUsed,
-      summary: combineVerification(bodyCheck.counts, insightCheck.counts, stage1Dropped + withBrief.droppedCount),
+    const bodyCheck = await verifyBody(synth.base);
+    const brief = await buildBriefFromVerified(bodyCheck.body);
+    const counts = addCounts(bodyCheck.counts, brief.counts);
+    const summary: DigestVerificationSummary = {
+      method: 'model',
+      deterministicDropped: stage1Dropped + brief.digest.droppedCount,
+      ...counts,
     };
+    return { verified: brief.digest, modelUsed: synth.modelUsed, summary, synthesisInput: synth.synthesisInput };
   };
 
-  let { verified, modelUsed, summary: verificationSummary } = await synthesizeVerifyAndBrief();
+  let { verified, modelUsed, summary: verificationSummary, synthesisInput } = await synthesizeVerifyAndBrief();
 
   // --- STAGE 4: Coverage test (Prompt E) + 1 automatic refinement loop if < 85% ---
   const runCoverageCheck = async (current: typeof verified) => {
@@ -709,6 +641,7 @@ export async function buildBookDigestPipeline(params: {
     modelUsed = refined.modelUsed;
     verified = refined.verified;
     verificationSummary = refined.summary;
+    synthesisInput = refined.synthesisInput;
     coverage = await runCoverageCheck(verified);
   }
 
@@ -810,6 +743,7 @@ export async function buildBookDigestPipeline(params: {
     chapter_map: verified.chapter_map,
     beyond_the_book: verified.beyond_the_book,
     verification: verificationSummary,
+    synthesisInput,
     coverage: {
       scorePct: coverage.scorePct,
       answered: coverage.answered,

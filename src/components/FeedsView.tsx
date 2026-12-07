@@ -7,7 +7,8 @@ import {
   loadFeedSettings,
   loadFeedSources,
   normaliseFeedUrl,
-  refreshAllFeeds,
+  fetchAllFeeds,
+  mergeFeedResults,
   saveFeedItems,
   saveFeedSettings,
   saveFeedSources,
@@ -48,11 +49,20 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     busyRef.current = true;
     setRefreshing(true);
     try {
-      const r = await refreshAllFeeds(target, stateRef.current.items);
-      setSources(r.sources);
-      setItems(r.items);
-      saveFeedSources(r.sources);
-      saveFeedItems(r.items);
+      const results = await fetchAllFeeds(target);
+      // Merge into the state as it is NOW: feeds removed or items marked read while the
+      // refresh was running must stay that way.
+      const r = mergeFeedResults(stateRef.current.sources, stateRef.current.items, results);
+      setSources((prev) => {
+        const next = mergeFeedResults(prev, [], results).sources;
+        saveFeedSources(next);
+        return next;
+      });
+      setItems((prev) => {
+        const next = mergeFeedResults(stateRef.current.sources, prev, results).items;
+        saveFeedItems(next);
+        return next;
+      });
       if (r.newItems.length) notifyRef.current(r.newItems);
     } finally {
       busyRef.current = false;
@@ -97,6 +107,9 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
   const removeFeed = useCallback((id: string) => {
     const nextSources = stateRef.current.sources.filter((s) => s.id !== id);
     const nextItems = stateRef.current.items.filter((i) => i.feedId !== id);
+    // Update the ref at once so a refresh finishing before the next render cannot bring
+    // this feed's items back.
+    stateRef.current = { sources: nextSources, items: nextItems };
     setSources(nextSources);
     setItems(nextItems);
     saveFeedSources(nextSources);

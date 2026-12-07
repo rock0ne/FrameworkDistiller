@@ -60,8 +60,8 @@ test('AI digest: chunked notes, verify-before-brief, honest coverage', async () 
         return json({
           results: body.items.map((it: any) => ({
             id: it.id,
-            verdict: /FABRICATED|invented insight/.test(it.itemText) ? 'not_supported' : 'supported',
-            fix: null,
+            verdict: /FABRICATED|invented insight/.test(JSON.stringify(it.fields)) ? 'not_supported' : 'supported',
+            fixedFields: null,
           })),
         });
       case '/api/digest/brief-pack':
@@ -99,7 +99,7 @@ test('AI digest: chunked notes, verify-before-brief, honest coverage', async () 
     const brief = order.indexOf('/api/digest/brief-pack');
     const lastVerify = order.lastIndexOf('/api/digest/verify');
     assert.ok(firstVerify >= 0 && firstVerify < brief, 'body verified before the brief is written');
-    assert.ok(lastVerify > brief, 'key insights verified after they are written');
+    assert.ok(lastVerify > brief, 'the brief is verified after it is written');
 
     const briefInput = calls[brief].body.digestJson;
     assert.ok(
@@ -135,9 +135,17 @@ test('offline digest is labelled as not model-checked', async () => {
   assert.ok(all.length > 0, 'offline build produced items');
   assert.ok(all.every((i) => i.verificationStatus !== 'supported'), 'no offline item claims to be verified');
   assert.equal(digest.verification.unverifiedCount, all.length);
+  assert.ok(digest.coverage.chaptersSampled! <= Math.min(6, digest.coverage.chaptersTotal!));
   if (digest.coverage.total === 0) {
     assert.equal(digest.coverage.assessed, false);
   } else if (digest.coverage.refinedOnce) {
     assert.ok(digest.coverage.scorePct < 85, 'score reported from before the missed facts were pasted in');
   }
+});
+
+test('offline coverage records the chapters it actually sampled', async () => {
+  const { buildOfflineBookDigest } = await import('../src/lib/offlineDigest.ts');
+  const digest = await buildOfflineBookDigest({ document: makeDocument(200), otherDocuments: [] });
+  assert.ok(digest.coverage.chaptersTotal! > 6, `book has ${digest.coverage.chaptersTotal} chapters`);
+  assert.equal(digest.coverage.chaptersSampled, 6);
 });

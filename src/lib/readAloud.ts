@@ -8,6 +8,9 @@ import {
   playAudioBlob,
   speakWithBrowserVoice,
 } from './readerEngine';
+import { chunkForSpeech, claimSpeech, registerSpeechPlayer } from './speechChunks';
+
+export { chunkForSpeech } from './speechChunks';
 
 type Listener = (activeId: string | null, error: string | null) => void;
 
@@ -33,33 +36,9 @@ export function stopReadAloud(): void {
   emit();
 }
 
-/** Splits text into sentence-sized chunks (merging very short ones) for smooth playback. */
-export function chunkForSpeech(text: string, max = 320): string[] {
-  const sentences = text
-    .replace(/\s+/g, ' ')
-    .split(/(?<=[.!?;:])\s+(?=[^a-z])|\s*\n+\s*/)
-    .map((s) => s.trim())
-    .filter((s) => /[\p{L}\p{N}]/u.test(s));
-  const out: string[] = [];
-  for (const s of sentences) {
-    if (s.length > max) {
-      // Very long sentence: break at commas, then hard-wrap.
-      let rest = s;
-      while (rest.length > max) {
-        const cut = Math.max(rest.lastIndexOf(', ', max), rest.lastIndexOf(' ', max));
-        const at = cut > max * 0.4 ? cut + 1 : max;
-        out.push(rest.slice(0, at).trim());
-        rest = rest.slice(at).trim();
-      }
-      if (rest) out.push(rest);
-    } else if (out.length && out[out.length - 1].length + s.length < 90) {
-      out[out.length - 1] += ` ${s}`;
-    } else {
-      out.push(s);
-    }
-  }
-  return out;
-}
+registerSpeechPlayer('listen', () => {
+  if (controller) stopReadAloud();
+});
 
 /** Starts reading `text`; calling again with the same id stops it (toggle). */
 export async function readAloud(id: string, text: string): Promise<void> {
@@ -68,6 +47,7 @@ export async function readAloud(id: string, text: string): Promise<void> {
     return;
   }
   stopReadAloud();
+  claimSpeech('listen');
   const prefs = loadReaderPreferences();
   const speakable = (raw: string) =>
     applyPronunciationHints(raw, {

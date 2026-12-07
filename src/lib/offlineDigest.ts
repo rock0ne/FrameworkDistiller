@@ -1349,7 +1349,7 @@ export async function buildOfflineBookDigest(params: {
       refinedOnce,
       questions: coverageQuestions,
       assessed: coverageAssessed,
-      chaptersSampled: chapters.length,
+      chaptersSampled: new Set(sampledChapterIndices).size,
       chaptersTotal: chapters.length,
     },
   };

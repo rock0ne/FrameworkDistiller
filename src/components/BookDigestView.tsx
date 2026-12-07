@@ -34,11 +34,31 @@ interface BookDigestViewProps {
   onOpenFullReader: () => void;
 }
 
+// True only for AI-checked digests: there, an "unverified" item is one the page check could
+// not confirm, and the reader is told so next to the item (review of 1.0.1, finding 1).
+const ShowUnconfirmedContext = React.createContext(false);
+
+const UnconfirmedBadge: React.FC<{ status?: 'supported' | 'fixed' | 'unverified' }> = ({ status }) => {
+  const show = React.useContext(ShowUnconfirmedContext);
+  if (!show || status !== 'unverified') return null;
+  return (
+    <span
+      data-no-speak
+      title="The page check could not confirm this line. Open the cited page before relying on it."
+      className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
+    >
+      <AlertCircle className="w-3 h-3 shrink-0" />
+      not confirmed
+    </span>
+  );
+};
+
 const PageChips: React.FC<{
   pages: number[];
   ocrWarning?: boolean;
+  status?: 'supported' | 'fixed' | 'unverified';
   onOpenPage: (pageNumber: number) => void;
-}> = ({ pages, ocrWarning, onOpenPage }) => {
+}> = ({ pages, ocrWarning, status, onOpenPage }) => {
   if (!pages || pages.length === 0) {
     // No valid source page was found for this line: say so instead of inventing one.
     return (
@@ -75,6 +95,7 @@ const PageChips: React.FC<{
           check the page
         </span>
       )}
+      <UnconfirmedBadge status={status} />
     </span>
   );
 };
@@ -443,9 +464,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
     digest.coverage.chaptersSampled < digest.coverage.chaptersTotal;
   const offlineChecked = digest.verification.method === 'deterministic' || digest.modelUsed.startsWith('offline-local');
   const extractionNote = describeExtraction(document.extraction);
+  const synthesisInput = digest.synthesisInput;
+  const condensedNote =
+    synthesisInput?.condensed
+      ? `The book's notes were too long to send whole, so the digest was written from ${synthesisInput.notesIncluded} of ${synthesisInput.notesTotal} chapter notes, taking the most important ones from all ${synthesisInput.chaptersRepresented} chapters.`
+      : null;
   const bookTypeInfo = BOOK_TYPE_META[digest.book_type] ?? BOOK_TYPE_META.practitioner;
 
   return (
+    <ShowUnconfirmedContext.Provider value={!offlineChecked && digest.verification.method === 'model'}>
     <div className="space-y-8">
       {/* Digest Top Bar: Fast overview metadata + 3-depth segmented switcher + Rebuild */}
       <div className="space-y-4">
@@ -570,6 +597,16 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           >
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{extractionNote} Use OCR repair on those pages to include them.</span>
+          </div>
+        )}
+
+        {condensedNote && (
+          <div
+            role="note"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{condensedNote}</span>
           </div>
         )}
 
@@ -703,6 +740,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
             <PageChips
               pages={digest.tldr.lines[0].pages}
               ocrWarning={digest.tldr.lines[0].ocrWarning}
+              status={digest.tldr.lines[0].verificationStatus}
               onOpenPage={onOpenPage}
             />
           </p>
@@ -720,6 +758,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                     <PageChips
                       pages={line.pages}
                       ocrWarning={line.ocrWarning}
+              status={line.verificationStatus}
                       onOpenPage={onOpenPage}
                     />
                   </span>
@@ -737,6 +776,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
             <PageChips
               pages={digest.tldr.start_with.pages}
               ocrWarning={digest.tldr.start_with.ocrWarning}
+              status={digest.tldr.start_with.verificationStatus}
               onOpenPage={onOpenPage}
             />
           </div>
@@ -753,6 +793,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           <PageChips
             pages={digest.point.pages}
             ocrWarning={digest.point.ocrWarning}
+              status={digest.point.verificationStatus}
             onOpenPage={onOpenPage}
           />
         </div>
@@ -793,6 +834,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                     <PageChips
                       pages={idea.pages}
                       ocrWarning={idea.ocrWarning}
+              status={idea.verificationStatus}
                       onOpenPage={onOpenPage}
                     />
                   </div>
@@ -854,6 +896,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                         <PageChips
                           pages={ki.pages}
                           ocrWarning={ki.ocrWarning}
+              status={ki.verificationStatus}
                           onOpenPage={onOpenPage}
                         />
                       </div>
@@ -901,6 +944,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                   <PageChips
                     pages={digest.summary.purpose.pages}
                     ocrWarning={digest.summary.purpose.ocrWarning}
+              status={digest.summary.purpose.verificationStatus}
                     onOpenPage={onOpenPage}
                   />
                 </p>
@@ -925,6 +969,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                         <PageChips
                           pages={part.pages}
                           ocrWarning={part.ocrWarning}
+              status={part.verificationStatus}
                           onOpenPage={onOpenPage}
                         />
                       </p>
@@ -998,6 +1043,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                         <PageChips
                           pages={idea.pages}
                           ocrWarning={idea.ocrWarning}
+              status={idea.verificationStatus}
                           onOpenPage={onOpenPage}
                         />
                       </div>
@@ -1068,6 +1114,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                         <PageChips
                           pages={dt.pages}
                           ocrWarning={dt.ocrWarning}
+              status={dt.verificationStatus}
                           onOpenPage={onOpenPage}
                         />
                       </div>
@@ -1128,6 +1175,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                         <PageChips
                           pages={act.pages}
                           ocrWarning={act.ocrWarning}
+              status={act.verificationStatus}
                           onOpenPage={onOpenPage}
                         />
                       </div>
@@ -1171,6 +1219,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                       <PageChips
                         pages={wo.pages}
                         ocrWarning={wo.ocrWarning}
+              status={wo.verificationStatus}
                         onOpenPage={onOpenPage}
                       />
                     </div>
@@ -1306,5 +1355,6 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
         </section>
       )}
     </div>
+    </ShowUnconfirmedContext.Provider>
   );
 };

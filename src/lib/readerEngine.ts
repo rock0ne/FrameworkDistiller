@@ -1,3 +1,4 @@
+import { TTS_MAX_CHARS } from './speechChunks';
 import type {
   ReaderFlag,
   ReaderNote,
@@ -815,10 +816,15 @@ export async function fetchStudioTtsBlob(
     return existing;
   }
 
+  // Callers split text with chunkForSpeech. An over-long chunk is refused, never cut short.
+  if (text.length > TTS_MAX_CHARS) {
+    throw new Error(`Speech chunk too long (${text.length} characters).`);
+  }
+
   const reqPromise = (async () => {
     if (voiceName.startsWith('kokoro:')) {
       const { kokoroSpeak } = await import('./kokoro/kokoroClient');
-      const wav = await kokoroSpeak(text.slice(0, 1380), voiceName.slice(7), signal);
+      const wav = await kokoroSpeak(text, voiceName.slice(7), signal);
       studioAudioCache.set(key, wav);
       if (studioAudioCache.size > STUDIO_CACHE_LIMIT) {
         const oldestKey = studioAudioCache.keys().next().value;
@@ -830,7 +836,7 @@ export async function fetchStudioTtsBlob(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: text.slice(0, 1380),
+        text,
         voiceName,
         style,
       }),

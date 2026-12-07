@@ -203,6 +203,7 @@ export interface DigestPoint {
   text: string;
   pages: number[];
   ocrWarning?: boolean;
+  verificationStatus?: 'supported' | 'fixed' | 'unverified';
 }
 
 export interface DigestCoreIdea {
@@ -261,6 +262,7 @@ export interface DigestTldrLine {
   text: string;
   pages: number[];
   ocrWarning?: boolean;
+  verificationStatus?: 'supported' | 'fixed' | 'unverified';
 }
 
 export interface DigestTldr {
@@ -273,6 +275,7 @@ export interface DigestSummaryApproachPart {
   text: string;
   pages: number[];
   ocrWarning?: boolean;
+  verificationStatus?: 'supported' | 'fixed' | 'unverified';
 }
 
 export interface DigestSummaryLimit {
@@ -285,6 +288,7 @@ export interface DigestSummary {
     text: string;
     pages: number[];
     ocrWarning?: boolean;
+    verificationStatus?: 'supported' | 'fixed' | 'unverified';
   };
   approach: DigestSummaryApproachPart[];
   after_reading: string;
@@ -336,6 +340,15 @@ export interface DigestCoverageSummary {
   chaptersTotal?: number;
 }
 
+/** What reached whole-book synthesis when chapter notes had to be condensed to fit. */
+export interface DigestSynthesisInputReport {
+  chaptersTotal: number;
+  chaptersRepresented: number;
+  notesTotal: number;
+  notesIncluded: number;
+  condensed: boolean;
+}
+
 export interface BookDigest {
   version: 2;
   builtAt: number;
@@ -362,6 +375,8 @@ export interface BookDigest {
   beyond_the_book: DigestBeyondBook[];
   verification: DigestVerificationSummary;
   coverage: DigestCoverageSummary;
+  /** Absent on digests built before v1.0.2. */
+  synthesisInput?: DigestSynthesisInputReport;
 }
 
 export type ReaderFlagStatus = 'open' | 'fixed' | 'dismissed';

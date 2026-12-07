@@ -384,27 +384,76 @@ export function fuzzyQuoteMatchesPages(quote: string, pageTexts: string[]): bool
   const combinedNorm = normalizeForFuzzyMatch(pageTexts.join(' '));
   if (!combinedNorm) return false;
   // Very short quotes ("TLS 1.3") must appear as a whole word sequence; no fuzzy matching.
-  if (normQuote.length < 10) return ` ${combinedNorm} `.includes(` ${normQuote} `);
+  if (normQuote.length < 10) {
+    const pt = combinedNorm.split(' ');
+    const qt = normQuote.split(' ');
+    const at = findTokenSequence(pt, qt);
+    return at >= 0 && (qt.some((t) => NEGATION_TOKENS.has(t)) || !negationJustBefore(pt, at));
+  }
 
-  // 1. Direct normalized substring match
-  if (combinedNorm.includes(normQuote)) return true;
+  const pageTokens = combinedNorm.split(' ');
+  const quoteTokens = normQuote.split(' ');
+  const quoteNegated = quoteTokens.some((t) => NEGATION_TOKENS.has(t));
 
-  // 2. Whitespace-collapsed match (handles broken OCR word splits like "assess ment")
+  // 1. Exact word-sequence match. A quote that drops a negation in front of it
+  //    ("enable logging" from "do not enable logging") does not count.
+  const hit = findTokenSequence(pageTokens, quoteTokens);
+  if (hit >= 0) return quoteNegated || !negationJustBefore(pageTokens, hit);
+
+  // 2. Whitespace-collapsed match (broken OCR word splits like "assess ment"), with the
+  //    same negation guard on the text just before the match.
   const compactQuote = normQuote.replace(/\s+/g, '');
   const compactPage = combinedNorm.replace(/\s+/g, '');
-  if (compactQuote.length >= 12 && compactPage.includes(compactQuote)) return true;
+  const cHit = compactQuote.length >= 12 ? compactPage.indexOf(compactQuote) : -1;
+  if (cHit >= 0) {
+    const before = compactPage.slice(Math.max(0, cHit - 9), cHit);
+    if (quoteNegated || !COMPACT_NEGATION_ENDINGS.some((e) => before.endsWith(e))) return true;
+  }
 
-  // 3. Token overlap check (>= 68% of quote's meaningful tokens appear on cited pages)
-  const qTokens = normQuote.split(' ').filter((w) => w.length >= 3);
-  if (qTokens.length === 0) return false;
-  const pageSet = new Set(combinedNorm.split(' '));
-  let matched = 0;
-  for (const tok of qTokens) {
-    if (pageSet.has(tok) || (tok.length >= 5 && compactPage.includes(tok))) {
-      matched += 1;
+  // 3. Fuzzy: locate the best-matching passage (a window the length of the quote), require
+  //    >= 65% of the quote's meaningful words there, every number/identifier from the quote
+  //    in that passage, no extra numbers there that the quote changed, and the same
+  //    negation (review of 1.0.1, finding 4: "30 days" vs "365 days", "do not enable").
+  const meaningful = quoteTokens.filter((w) => w.length >= 3 || /\d/.test(w));
+  if (meaningful.length === 0) return false;
+  const span = quoteTokens.length;
+  let best = -1;
+  let bestScore = 0;
+  for (let start = 0; start + 1 <= Math.max(1, pageTokens.length - span + 1); start++) {
+    const window = new Set(pageTokens.slice(start, start + span));
+    let m = 0;
+    for (const t of meaningful) if (window.has(t)) m += 1;
+    const score = m / meaningful.length;
+    if (score > bestScore) {
+      bestScore = score;
+      best = start;
     }
   }
-  return matched / qTokens.length >= 0.65;
+  if (best < 0 || bestScore < 0.65) return false;
+  const windowTokens = pageTokens.slice(best, best + span);
+  const windowSet = new Set(windowTokens);
+  const quoteNumbers = quoteTokens.filter((t) => /\d/.test(t));
+  const windowNumbers = windowTokens.filter((t) => /\d/.test(t));
+  if (quoteNumbers.some((n) => !windowSet.has(n))) return false;
+  if (windowNumbers.some((n) => !quoteTokens.includes(n))) return false;
+  const windowNegated = windowTokens.some((t) => NEGATION_TOKENS.has(t)) || negationJustBefore(pageTokens, best);
+  return windowNegated === quoteNegated;
+}
+
+// After normalisation "don't" becomes "don t", so a lone "t" marks n't.
+const NEGATION_TOKENS = new Set(['not', 'no', 'never', 'cannot', 'without', 'nor', 'neither', 't']);
+const COMPACT_NEGATION_ENDINGS = ['not', 'never', 'cannot', 'without', 'dont', 'doesnt', 'didnt', 'isnt', 'arent', 'wont', 'shouldnt', 'mustnt', 'neednt', 'cant'];
+
+function findTokenSequence(hay: string[], needle: string[]): number {
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+function negationJustBefore(tokens: string[], start: number): boolean {
+  return tokens.slice(Math.max(0, start - 2), start).some((t) => NEGATION_TOKENS.has(t));
 }
 
 /**
@@ -910,4 +959,116 @@ export function getDigestDepthMeta(
     readTime: fullMins >= 40 ? '~45–60 min' : `~${fullMins} min`,
     subtitle: 'Everything in Core + chapter map & supporting specifics',
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// Synthesis input budgeting (review of 1.0.1, finding 3). Chapter notes used to be cut with
+// JSON.stringify(...).slice(0, 180000), which silently dropped the later chapters of a long
+// book. Notes are now condensed evenly: every chapter keeps its most important notes first,
+// and the result reports exactly what was left out.
+// ---------------------------------------------------------------------------------------
+
+export const SYNTHESIS_NOTES_BUDGET = 170_000;
+
+export interface SynthesisChapterNotes {
+  chapter: string;
+  start_page: number;
+  end_page: number;
+  type?: string;
+  items: Array<Record<string, unknown> & { importance?: number }>;
+}
+
+export interface SynthesisInputReport {
+  chaptersTotal: number;
+  chaptersRepresented: number;
+  notesTotal: number;
+  notesIncluded: number;
+  condensed: boolean;
+}
+
+export function condenseChapterNotesForSynthesis(
+  notes: SynthesisChapterNotes[],
+  budgetChars = SYNTHESIS_NOTES_BUDGET
+): { notes: SynthesisChapterNotes[]; report: SynthesisInputReport } {
+  const notesTotal = notes.reduce((s, n) => s + n.items.length, 0);
+  const chaptersWithNotes = notes.filter((n) => n.items.length > 0).length;
+  if (JSON.stringify(notes).length <= budgetChars) {
+    return {
+      notes,
+      report: { chaptersTotal: chaptersWithNotes, chaptersRepresented: chaptersWithNotes, notesTotal, notesIncluded: notesTotal, condensed: false },
+    };
+  }
+
+  // Rank each chapter's notes: importance 3 → 1, then book order. Drop the verification
+  // quote and dependency indexes, which synthesis does not need, to fit more notes.
+  const ranked = notes.map((n) =>
+    n.items
+      .map((it, idx) => ({ it, idx }))
+      .sort((a, b) => (Number(b.it.importance) || 2) - (Number(a.it.importance) || 2) || a.idx - b.idx)
+      .map(({ it, idx }) => {
+        const { quote: _q, depends_on: _d, ...rest } = it as Record<string, unknown>;
+        return { idx, item: rest };
+      })
+  );
+  const chosen: Array<Array<{ idx: number; item: Record<string, unknown> }>> = notes.map(() => []);
+  const shell = (i: number) =>
+    JSON.stringify({ chapter: notes[i].chapter, start_page: notes[i].start_page, end_page: notes[i].end_page, type: notes[i].type, items: [] }).length + 1;
+  let used = 2 + notes.reduce((s, _n, i) => s + shell(i), 0);
+
+  // Round-robin: round r adds each chapter's r-th best note, so every chapter is
+  // represented before any chapter gets a second note.
+  const maxRounds = Math.max(0, ...ranked.map((r) => r.length));
+  let full = false;
+  for (let r = 0; r < maxRounds && !full; r++) {
+    for (let i = 0; i < ranked.length; i++) {
+      const next = ranked[i][r];
+      if (!next) continue;
+      const cost = JSON.stringify(next.item).length + 1;
+      if (used + cost > budgetChars) {
+        full = r > 0; // in round 0 keep trying smaller notes so more chapters get one
+        continue;
+      }
+      chosen[i].push(next);
+      used += cost;
+    }
+  }
+
+  const condensed = notes.map((n, i) => ({
+    ...n,
+    items: chosen[i].sort((a, b) => a.idx - b.idx).map((c) => c.item),
+  }));
+  const notesIncluded = chosen.reduce((s, c) => s + c.length, 0);
+  return {
+    notes: condensed,
+    report: {
+      chaptersTotal: chaptersWithNotes,
+      chaptersRepresented: condensed.filter((n) => n.items.length > 0).length,
+      notesTotal,
+      notesIncluded,
+      condensed: true,
+    },
+  };
+}
+
+/**
+ * Shrinks a JSON object to a size budget by removing whole array entries from the END of
+ * the named arrays, in the order given (lowest priority first). Never cuts JSON text.
+ */
+export function fitArraysToBudget<T extends Record<string, unknown>>(
+  obj: T,
+  dropOrder: string[],
+  budgetChars: number
+): { value: T; removed: number } {
+  const value = JSON.parse(JSON.stringify(obj)) as T;
+  let removed = 0;
+  for (const key of dropOrder) {
+    const arr = value[key];
+    if (!Array.isArray(arr)) continue;
+    while (arr.length > 0 && JSON.stringify(value).length > budgetChars) {
+      arr.pop();
+      removed += 1;
+    }
+    if (JSON.stringify(value).length <= budgetChars) break;
+  }
+  return { value, removed };
 }

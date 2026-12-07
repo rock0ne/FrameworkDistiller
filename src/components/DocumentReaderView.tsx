@@ -62,6 +62,7 @@ import {
 } from '../lib/readerEngine';
 import type { BrowserVoiceInfo, ReaderBlock, ReaderPage } from '../lib/readerEngine';
 import { safeFetchJson } from '../lib/api';
+import { chunkForSpeech, claimSpeech, registerSpeechPlayer } from '../lib/speechChunks';
 import { ReaderInkPad } from './ReaderInkPad';
 
 type ReaderPanel = 'toc' | 'flags' | 'notes' | 'ai' | 'appearance' | null;
@@ -520,6 +521,15 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
     setStatus((prev) => (prev === 'idle' ? 'idle' : nextStatus));
   }, []);
 
+  // Starting a Listen button elsewhere stops the reader, and the reader stops a Listen button.
+  useEffect(
+    () =>
+      registerSpeechPlayer('reader', () => {
+        if (playAbortRef.current) stopPlayback('paused');
+      }),
+    [stopPlayback]
+  );
+
   const getSpeakableText = useCallback((raw: string): string => {
     const p = prefsRef.current;
     return applyPronunciationHints(raw, {
@@ -601,6 +611,12 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
           currentPrefs.engine === 'studio' &&
           (isOnlineRef.current || currentPrefs.studioVoice.startsWith('kokoro:'));
 
+        // A long sentence is spoken in several chunks; every chunk is played before the
+        // reader moves to the next sentence (review of 1.0.1, finding 6).
+        const parts = chunkForSpeech(spokenText, 600);
+        let spokenParts = 0;
+        claimSpeech('reader');
+
         try {
           if (useStudio) {
             setStatus('buffering');
@@ -615,7 +631,7 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
               const nextSpoken = getSpeakableText(nextSent.text).trim();
               if (nextSpoken) {
                 void fetchStudioTtsBlob(
-                  nextSpoken,
+                  chunkForSpeech(nextSpoken, 600)[0] ?? nextSpoken.slice(0, 600),
                   currentPrefs.studioVoice,
                   currentPrefs.studioStyle
                 ).catch(() => undefined);
@@ -623,25 +639,37 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
               }
             }
 
-            const blob = await fetchStudioTtsBlob(
-              spokenText,
-              currentPrefs.studioVoice,
-              currentPrefs.studioStyle,
-              abortController.signal
-            );
-            if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
+            for (let p = 0; p < parts.length; p++) {
+              if (p + 1 < parts.length) {
+                void fetchStudioTtsBlob(parts[p + 1], currentPrefs.studioVoice, currentPrefs.studioStyle).catch(
+                  () => undefined
+                );
+              }
+              const blob = await fetchStudioTtsBlob(
+                parts[p],
+                currentPrefs.studioVoice,
+                currentPrefs.studioStyle,
+                abortController.signal
+              );
+              if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
 
-            setStatus('playing');
-            await playAudioBlob(blob, prefsRef.current.rate, abortController.signal, (el) => {
-              activeAudioRef.current = el;
-            });
+              setStatus('playing');
+              await playAudioBlob(blob, prefsRef.current.rate, abortController.signal, (el) => {
+                activeAudioRef.current = el;
+              });
+              if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
+              spokenParts = p + 1;
+            }
           } else {
             setStatus('playing');
-            await speakWithBrowserVoice(
-              spokenText,
-              { voiceId: currentPrefs.browserVoiceId, rate: prefsRef.current.rate },
-              abortController.signal
-            );
+            for (const part of parts) {
+              await speakWithBrowserVoice(
+                part,
+                { voiceId: currentPrefs.browserVoiceId, rate: prefsRef.current.rate },
+                abortController.signal
+              );
+              if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
+            }
           }
         } catch (err) {
           if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
@@ -656,11 +684,15 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
                   : 'Studio neural voice hit a hiccup — switched cleanly to browser voice.'
               );
               setStatus('playing');
-              await speakWithBrowserVoice(
-                spokenText,
-                { voiceId: currentPrefs.browserVoiceId, rate: prefsRef.current.rate },
-                abortController.signal
-              );
+              // Continue from the chunk that failed; chunks already heard are not repeated.
+              for (const part of parts.slice(spokenParts)) {
+                await speakWithBrowserVoice(
+                  part,
+                  { voiceId: currentPrefs.browserVoiceId, rate: prefsRef.current.rate },
+                  abortController.signal
+                );
+                if (abortController.signal.aborted || playSessionRef.current !== sessionId) return;
+              }
             } catch (fallbackErr) {
               setStatus('error');
               setPlaybackError(
