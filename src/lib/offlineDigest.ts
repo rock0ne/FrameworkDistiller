@@ -1255,7 +1255,7 @@ export async function buildOfflineBookDigest(params: {
   let actionsFinal = [...verified.do];
   let watchOutFinal = [...verified.watch_out];
 
-  let coverageQuestions = scoreCoverage(
+  const coverageQuestions = scoreCoverage(
     buildDigestSearchText(
       coreIdeasFinal,
       detailsFinal,
@@ -1265,13 +1265,16 @@ export async function buildOfflineBookDigest(params: {
       chapterMapWithSummaries
     )
   );
-  let answeredCount = coverageQuestions.filter((q) => q.digest_answers_it).length;
-  let scorePct =
-    coverageQuestions.length > 0 ? Math.round((answeredCount / coverageQuestions.length) * 100) : 100;
+  // Zero questions = not assessed (it used to score 100%).
+  const coverageAssessed = coverageQuestions.length > 0;
+  const answeredCount = coverageQuestions.filter((q) => q.digest_answers_it).length;
+  const scorePct = coverageAssessed ? Math.round((answeredCount / coverageQuestions.length) * 100) : 0;
   let refinedOnce = false;
 
-  // Spec §5 Stage 4: If coverage < 85%, feed missed items back once and re-score
-  if (coverageQuestions.length > 0 && scorePct < 85) {
+  // If coverage < 85%, the missed source sentences are added as Full-depth details so the
+  // reader still gets them. The score reported is the one measured BEFORE this step:
+  // re-scoring after pasting the answers in would always pass and prove nothing.
+  if (coverageAssessed && scorePct < 85) {
     refinedOnce = true;
     const missed = coverageQuestions.filter((q) => !q.digest_answers_it);
     for (const m of missed) {
@@ -1283,33 +1286,25 @@ export async function buildOfflineBookDigest(params: {
         pages: [m.page],
         depth: 'full',
         ocrWarning: ocrPoorPages.includes(m.page) || undefined,
-        verificationStatus: 'supported',
+        verificationStatus: 'unverified',
       });
     }
-    coverageQuestions = scoreCoverage(
-      buildDigestSearchText(
-        coreIdeasFinal,
-        detailsFinal,
-        actionsFinal,
-        watchOutFinal,
-        validatedBrief.key_insights,
-        chapterMapWithSummaries
-      )
-    );
-    answeredCount = coverageQuestions.filter((q) => q.digest_answers_it).length;
-    scorePct = Math.round((answeredCount / coverageQuestions.length) * 100);
   }
 
   // --- OFFLINE CROSS-BOOK "ALSO IN" LINKS ---
   const crossLinks = buildOfflineCrossBookLinks(coreIdeasFinal, document.id, otherDocuments);
+  // Offline items are matched to their source sentences, but no model has checked them, so
+  // they are labelled unverified rather than "supported" (review P0 item 6).
   coreIdeasFinal = coreIdeasFinal.map((idea) => ({
     ...idea,
-    verificationStatus: 'supported' as const,
+    verificationStatus: 'unverified' as const,
     alsoIn: crossLinks.get(idea.id),
   }));
-  detailsFinal = detailsFinal.map((d) => ({ ...d, verificationStatus: 'supported' as const }));
-  actionsFinal = actionsFinal.map((a) => ({ ...a, verificationStatus: 'supported' as const }));
-  watchOutFinal = watchOutFinal.map((w) => ({ ...w, verificationStatus: 'supported' as const }));
+  detailsFinal = detailsFinal.map((d) => ({ ...d, verificationStatus: 'unverified' as const }));
+  actionsFinal = actionsFinal.map((a) => ({ ...a, verificationStatus: 'unverified' as const }));
+  watchOutFinal = watchOutFinal.map((w) => ({ ...w, verificationStatus: 'unverified' as const }));
+  const offlineItemCount =
+    coreIdeasFinal.length + detailsFinal.length + actionsFinal.length + watchOutFinal.length;
 
   const finalDigest: BookDigest = {
     version: 2,
@@ -1329,7 +1324,7 @@ export async function buildOfflineBookDigest(params: {
     summary: validatedBrief.summary,
     key_insights: validatedBrief.key_insights.map((k) => ({
       ...k,
-      verificationStatus: 'supported' as const,
+      verificationStatus: 'unverified' as const,
     })),
     point: verified.point,
     core_ideas: coreIdeasFinal,
@@ -1339,13 +1334,13 @@ export async function buildOfflineBookDigest(params: {
     chapter_map: chapterMapWithSummaries,
     beyond_the_book: verified.beyond_the_book,
     verification: {
+      method: 'deterministic',
       deterministicDropped: verified.droppedCount + validatedBrief.droppedCount,
-      modelChecked:
-        coreIdeasFinal.length + detailsFinal.length + actionsFinal.length + watchOutFinal.length,
-      supportedCount:
-        coreIdeasFinal.length + detailsFinal.length + actionsFinal.length + watchOutFinal.length,
+      modelChecked: 0,
+      supportedCount: 0,
       fixedCount: 0,
       removedCount: 0,
+      unverifiedCount: offlineItemCount + validatedBrief.key_insights.length,
     },
     coverage: {
       scorePct,
@@ -1353,6 +1348,9 @@ export async function buildOfflineBookDigest(params: {
       total: coverageQuestions.length,
       refinedOnce,
       questions: coverageQuestions,
+      assessed: coverageAssessed,
+      chaptersSampled: chapters.length,
+      chaptersTotal: chapters.length,
     },
   };
 
@@ -1361,7 +1359,9 @@ export async function buildOfflineBookDigest(params: {
   onProgress?.({
     stage: 5,
     label: 'Digest ready (Offline)',
-    detail: `Built locally across ${chapters.length} chapters · Coverage ${scorePct}% (${answeredCount}/${coverageQuestions.length}).`,
+    detail: coverageAssessed
+      ? `Built locally across ${chapters.length} chapters · Coverage ${scorePct}% (${answeredCount}/${coverageQuestions.length}) · not model-checked.`
+      : `Built locally across ${chapters.length} chapters · Coverage not assessed · not model-checked.`,
     percent: 100,
   });
 

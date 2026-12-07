@@ -18,6 +18,7 @@ import type { OcrMiniProgress } from './PdfOcrRepairPanel';
 import { LENS_META } from '../types';
 import type {
   DocumentSection,
+  ExtractionManifest,
   Flashcard,
   GraphEdge,
   GraphNode,
@@ -36,6 +37,14 @@ import { parseFileInBrowser } from '../lib/clientParser';
 import type { ClientParsedDocument } from '../lib/clientParser';
 
 export type IngestTab = 'file' | 'ocr' | 'paste' | 'official';
+
+/** Keeps the parser's record of unread pages on the saved document. */
+function withExtraction<T extends { document: StudyDocument }>(
+  result: T,
+  extraction: ExtractionManifest | undefined
+): T {
+  return extraction ? { ...result, document: { ...result.document, extraction } } : result;
+}
 
 interface IngestModalProps {
   open: boolean;
@@ -169,7 +178,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
       otherDocuments: existingDocuments,
       onProgress: (msg) => setBusyStep(msg),
     });
-    onIngestComplete(result);
+    onIngestComplete(withExtraction(result, parsed.extraction));
     resetForm();
     onClose();
   };
@@ -205,7 +214,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
         onProgress: (msg) => setBusyStep(msg),
       });
 
-      onIngestComplete(artifacts);
+      onIngestComplete(withExtraction(artifacts, parsed.extraction));
       resetForm();
       onClose();
     } finally {
@@ -225,6 +234,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
       let sha256 = '';
       let charCount = 0;
       let sections: DocumentSection[] = [];
+      let extraction: ExtractionManifest | undefined;
 
       if (tab === 'file') {
         if (!selectedFile) {
@@ -247,6 +257,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
           sha256 = localParsed.sha256;
           charCount = localParsed.charCount;
           sections = localParsed.sections;
+          extraction = localParsed.extraction;
         } catch (localErr) {
           const localMsg =
             localErr instanceof Error ? localErr.message : 'Local browser parsing failed.';
@@ -281,6 +292,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
             sha256: string;
             charCount: number;
             sections: Array<Omit<DocumentSection, 'id'>>;
+            extraction?: ExtractionManifest;
           }>('/api/ingest/file', {
             method: 'POST',
             body: formData,
@@ -292,6 +304,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
           format = parseJson.format;
           sha256 = parseJson.sha256;
           charCount = parseJson.charCount;
+          extraction = parseJson.extraction;
           sections = parseJson.sections.map((s, idx) => ({
             ...s,
             id: `sec-${Date.now()}-${idx + 1}`,
@@ -327,6 +340,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
           sha256: string;
           charCount: number;
           sections: Array<Omit<DocumentSection, 'id'>>;
+          extraction?: ExtractionManifest;
         }>(
           '/api/ingest/url',
           {
@@ -348,6 +362,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
         format = urlJson.format;
         sha256 = urlJson.sha256;
         charCount = urlJson.charCount;
+        extraction = urlJson.extraction;
         sections = urlJson.sections.map((s, idx) => ({
           ...s,
           id: `sec-${Date.now()}-${idx + 1}`,
@@ -363,6 +378,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
         sha256,
         charCount,
         sections,
+        extraction,
       };
       setParsedRecovery(parsedForRecovery);
 
@@ -388,7 +404,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({
         onProgress: (msg) => setBusyStep(msg),
       });
 
-      onIngestComplete(artifacts);
+      onIngestComplete(withExtraction(artifacts, extraction));
       resetForm();
       onClose();
     } catch (err) {

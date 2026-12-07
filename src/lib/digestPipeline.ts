@@ -178,6 +178,45 @@ export function formatPagesWithMarkers(pages: PreparedPage[], maxChars?: number)
 }
 
 /**
+ * Splits pages into marker-formatted chunks of at most maxChars without dropping text
+ * (formatPagesWithMarkers truncates). Each chunk lists exactly the pages it contains, so a
+ * model is never told a page is "valid" when it never saw it. A single page longer than
+ * maxChars is split into consecutive parts that repeat its [[p.N]] marker.
+ */
+export function chunkPagesWithMarkers(
+  pages: PreparedPage[],
+  maxChars: number
+): Array<{ text: string; pages: number[] }> {
+  const limit = Math.max(1000, maxChars);
+  const chunks: Array<{ text: string; pages: number[] }> = [];
+  let parts: string[] = [];
+  let pageNums: number[] = [];
+  let used = 0;
+  const flush = () => {
+    if (parts.length > 0) chunks.push({ text: parts.join('\n\n'), pages: [...new Set(pageNums)] });
+    parts = [];
+    pageNums = [];
+    used = 0;
+  };
+  for (const p of pages) {
+    const marker = `[[p.${p.pageNumber}]]\n`;
+    const body = p.text.trim();
+    const pieces: string[] = [];
+    const room = limit - marker.length;
+    for (let i = 0; i < body.length || pieces.length === 0; i += room) pieces.push(body.slice(i, i + room));
+    for (const piece of pieces) {
+      const block = marker + piece;
+      if (used > 0 && used + block.length + 2 > limit) flush();
+      parts.push(block);
+      pageNums.push(p.pageNumber);
+      used += block.length + 2;
+    }
+  }
+  flush();
+  return chunks;
+}
+
+/**
  * Clamps chapter ranges to actual book pages and splits any chapter over ~25 pages (Spec §5 Stage 0).
  */
 export function normalizeAndSplitChapters(
@@ -244,6 +283,39 @@ export function normalizeAndSplitChapters(
   // Sort by start page and split any chapter spanning > maxChapterPages
   sanitized.sort((a, b) => a.start_page - b.start_page);
 
+  // Cover pages that fall between (or outside) the model's chapters, so no readable page is
+  // left out of every chapter and silently skipped (review P0 item 2).
+  const covered = (pn: number, list: DigestChapterDef[]) =>
+    list.some((ch) => pn >= ch.start_page && pn <= ch.end_page);
+  const gapChapters: DigestChapterDef[] = [];
+  let gapStart: number | null = null;
+  let gapEnd = 0;
+  const closeGap = () => {
+    if (gapStart !== null) {
+      gapChapters.push({
+        title: `Pages ${gapStart}–${gapEnd} (outside the listed chapters)`,
+        start_page: gapStart,
+        end_page: gapEnd,
+        type: defaultChapterType,
+        pages_estimated: true,
+      });
+    }
+    gapStart = null;
+  };
+  for (const p of pages) {
+    if (covered(p.pageNumber, sanitized)) {
+      closeGap();
+    } else {
+      if (gapStart === null) gapStart = p.pageNumber;
+      gapEnd = p.pageNumber;
+    }
+  }
+  closeGap();
+  if (gapChapters.length > 0) {
+    sanitized.push(...gapChapters);
+    sanitized.sort((a, b) => a.start_page - b.start_page);
+  }
+
   const split: DigestChapterDef[] = [];
   for (const ch of sanitized) {
     const span = ch.end_page - ch.start_page + 1;
@@ -307,9 +379,12 @@ function normalizeForFuzzyMatch(str: string): string {
  */
 export function fuzzyQuoteMatchesPages(quote: string, pageTexts: string[]): boolean {
   const normQuote = normalizeForFuzzyMatch(quote);
-  if (!normQuote || normQuote.length < 10) return true; // no quote to fail on
+  // An empty quote proves nothing, so it fails (it used to pass, letting ungrounded notes through).
+  if (!normQuote) return false;
   const combinedNorm = normalizeForFuzzyMatch(pageTexts.join(' '));
   if (!combinedNorm) return false;
+  // Very short quotes ("TLS 1.3") must appear as a whole word sequence; no fuzzy matching.
+  if (normQuote.length < 10) return ` ${combinedNorm} `.includes(` ${normQuote} `);
 
   // 1. Direct normalized substring match
   if (combinedNorm.includes(normQuote)) return true;
@@ -321,7 +396,7 @@ export function fuzzyQuoteMatchesPages(quote: string, pageTexts: string[]): bool
 
   // 3. Token overlap check (>= 68% of quote's meaningful tokens appear on cited pages)
   const qTokens = normQuote.split(' ').filter((w) => w.length >= 3);
-  if (qTokens.length === 0) return true;
+  if (qTokens.length === 0) return false;
   const pageSet = new Set(combinedNorm.split(' '));
   let matched = 0;
   for (const tok of qTokens) {
@@ -404,7 +479,6 @@ export function applyDeterministicVerification(
 } {
   const validPageSet = new Set(pages.map((p) => p.pageNumber));
   const ocrPoorSet = new Set(pages.filter((p) => p.ocrPoor).map((p) => p.pageNumber));
-  const firstValidPage = pages[0]?.pageNumber ?? 1;
   let droppedCount = 0;
 
   const cleanPages = (input: unknown): number[] => {
@@ -425,7 +499,8 @@ export function applyDeterministicVerification(
   const pointPages = cleanPages(raw.point?.pages);
   const point: BookDigest['point'] = {
     text: (raw.point?.text || '').replace(/\s+/g, ' ').trim(),
-    pages: pointPages.length > 0 ? pointPages : [firstValidPage],
+    // No valid page → left empty and shown as "no source page", never a made-up page 1.
+    pages: pointPages,
     ocrWarning: hasOcrWarning(pointPages),
   };
 
@@ -605,7 +680,6 @@ export function validateBriefPackDeterministic(
 } {
   const validPageSet = new Set(pages.map((p) => p.pageNumber));
   const ocrPoorSet = new Set(pages.filter((p) => p.ocrPoor).map((p) => p.pageNumber));
-  const firstValidPage = fallbackPoint.pages[0] ?? pages[0]?.pageNumber ?? 1;
   let droppedCount = 0;
 
   const cleanPages = (input: unknown, fallback?: number[]): number[] => {
@@ -673,26 +747,29 @@ export function validateBriefPackDeterministic(
     .replace(/^start\s+with\s*:\s*/i, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const swPages = cleanPages(raw.tldr?.start_with?.pages, [
-    fallbackCoreIdeas[0]?.pages[0] ?? firstValidPage,
-  ]);
+  // Pages are only borrowed from another item when its text is borrowed too; a line the
+  // model wrote with no valid page stays unsourced (pages: []) instead of getting page 1.
+  const swUsesModelText = Boolean(swText && !looksLikeTitleOrToc(swText));
+  const swPages = swUsesModelText
+    ? cleanPages(raw.tldr?.start_with?.pages)
+    : cleanPages(fallbackCoreIdeas[0]?.pages);
   const tldr: DigestTldr = {
     lines: validTldrLines.slice(0, 4),
     start_with: {
-      text:
-        swText && !looksLikeTitleOrToc(swText)
-          ? swText
-          : fallbackCoreIdeas[0]?.claim || 'Review the opening core principles first.',
-      pages: swPages.length > 0 ? swPages : [firstValidPage],
+      text: swUsesModelText
+        ? swText
+        : fallbackCoreIdeas[0]?.claim || 'Review the opening core principles first.',
+      pages: swPages,
       ocrWarning: hasOcrWarning(swPages),
     },
   };
 
   // 2. Validate Summary (300-500 words structured)
-  const purposeText = (raw.summary?.purpose?.text || fallbackPoint.text || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const purposePages = cleanPages(raw.summary?.purpose?.pages, fallbackPoint.pages);
+  const rawPurposeText = (raw.summary?.purpose?.text || '').replace(/\s+/g, ' ').trim();
+  const purposeText = (rawPurposeText || fallbackPoint.text || '').replace(/\s+/g, ' ').trim();
+  const purposePages = rawPurposeText
+    ? cleanPages(raw.summary?.purpose?.pages)
+    : cleanPages(fallbackPoint.pages);
   const approach: DigestSummary['approach'] = [];
   for (const part of raw.summary?.approach || []) {
     const pTitle = (part?.part || '').replace(/\s+/g, ' ').trim();
@@ -726,7 +803,7 @@ export function validateBriefPackDeterministic(
   const summary: DigestSummary = {
     purpose: {
       text: purposeText,
-      pages: purposePages.length > 0 ? purposePages : [firstValidPage],
+      pages: purposePages,
       ocrWarning: hasOcrWarning(purposePages),
     },
     approach,

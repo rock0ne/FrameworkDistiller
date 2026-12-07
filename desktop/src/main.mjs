@@ -39,20 +39,39 @@ function writeConfig(cfg) {
 const PROVIDERS = ['gemini', 'anthropic', 'openai'];
 const ENV_KEY = { gemini: 'GEMINI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY' };
 
+// Keys are only ever written encrypted (Windows DPAPI via safeStorage). If encryption is
+// unavailable the save is refused instead of falling back to plain text on disk.
 function encrypt(value) {
-  return safeStorage.isEncryptionAvailable()
-    ? { v: safeStorage.encryptString(value).toString('base64'), enc: true }
-    : { v: value, enc: false };
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Windows could not encrypt the key, so it was not saved. Set the key as an environment variable instead (GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY).');
+  }
+  return { v: safeStorage.encryptString(value).toString('base64'), enc: true };
 }
 
 function decrypt(entry) {
   if (!entry || !entry.v) return '';
   try {
     if (entry.enc) return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(entry.v, 'base64')) : '';
+    // A plain-text key saved by an older build: use it this time; saveSettings re-encrypts it.
     return entry.v;
   } catch {
     return '';
   }
+}
+
+/** Re-encrypts plain-text keys left by older builds, once encryption is available. */
+function upgradePlainKeys() {
+  if (!safeStorage.isEncryptionAvailable()) return;
+  const cfg = readConfig();
+  let changed = false;
+  for (const p of PROVIDERS) {
+    const entry = cfg.keys?.[p];
+    if (entry && entry.v && !entry.enc) {
+      cfg.keys[p] = encrypt(entry.v);
+      changed = true;
+    }
+  }
+  if (changed) writeConfig(cfg);
 }
 
 /** Pushes saved provider settings into the environment the local server reads. */
@@ -138,6 +157,11 @@ async function startServer() {
   process.env.NODE_ENV = 'production';
   process.env.HOST = HOST;
   process.env.PORT = String(PORT);
+  try {
+    upgradePlainKeys();
+  } catch {
+    // leave the old entry; it still works for this session
+  }
   applySettingsToEnv();
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
   const up = await waitForHealth();
@@ -282,6 +306,9 @@ app.on('second-instance', () => {
     mainWindow.focus();
   }
 });
+
+// Windows shows app notifications (study alerts, new feed items) only for a known app id.
+if (process.platform === 'win32') app.setAppUserModelId('uk.cybertecpro.frameworkdistiller');
 
 app.whenReady().then(async () => {
   buildMenu();

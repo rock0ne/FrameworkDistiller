@@ -311,11 +311,17 @@ export interface DigestCoverageQuestion {
 }
 
 export interface DigestVerificationSummary {
+  /** 'model' = items checked by an AI verifier against page text; 'deterministic' = offline
+   *  build, where items were only matched to their source sentences (no model check).
+   *  Absent on digests built before v1.0.1. */
+  method?: 'model' | 'deterministic';
   deterministicDropped: number;
   modelChecked: number;
   supportedCount: number;
   fixedCount: number;
   removedCount: number;
+  /** Items kept without a model verdict (outside the sample, no page, or a failed batch). */
+  unverifiedCount?: number;
 }
 
 export interface DigestCoverageSummary {
@@ -324,6 +330,10 @@ export interface DigestCoverageSummary {
   total: number;
   refinedOnce: boolean;
   questions: DigestCoverageQuestion[];
+  /** false when no test questions were produced; scorePct is then meaningless. */
+  assessed?: boolean;
+  chaptersSampled?: number;
+  chaptersTotal?: number;
 }
 
 export interface BookDigest {
@@ -424,8 +434,19 @@ export interface ReaderPreferences {
   pronunciationList: string;
 }
 
+/** What the parser kept from the source file (absent on documents imported before v1.0.1). */
+export interface ExtractionManifest {
+  unit: 'page' | 'section';
+  totalUnits: number;
+  extractedUnits: number;
+  /** PDF pages with no usable text (image-only, blank, or emptied by cleaning). */
+  unreadablePages: number[];
+  builtAt: number;
+}
+
 export interface StudyDocument {
   id: string;
+  extraction?: ExtractionManifest;
   title: string;
   shortCode: string; // e.g., "CSF 2.0", "SP 800-53"
   category: string; // e.g., "NIST Framework", "Protocol Spec", "Custom PDF"

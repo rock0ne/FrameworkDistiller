@@ -13,6 +13,7 @@ import {
   Moon,
   Network,
   Plus,
+  Rss,
   ScanText,
   Search,
   Sun,
@@ -57,8 +58,18 @@ import { LearningDashboardView } from './components/LearningDashboardView';
 import { MasteryCoachView } from './components/MasteryCoachView';
 import { AlertsTriggersView } from './components/AlertsTriggersView';
 import { getLocalDateKey } from './components/DailyStudyMomentum';
+import {
+  initialNotifyPermission,
+  notifyPermission,
+  requestNotifyPermission,
+  showOsNotification,
+} from './lib/osNotify';
+import type { OsNotifyPermission } from './lib/osNotify';
+import { FeedsView, useSecurityFeeds } from './components/FeedsView';
+import { SelectionListen } from './components/ListenButton';
+import { loadFeedSettings } from './lib/feeds';
 
-type MainView = 'dashboard' | 'documents' | 'graph' | 'recall' | 'quizzes';
+type MainView = 'dashboard' | 'documents' | 'graph' | 'recall' | 'quizzes' | 'feeds';
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -95,14 +106,17 @@ export default function App() {
   // Notification delivery state
   const [activeToast, setActiveToast] = useState<AppNotification | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const [notificationPermission, setNotificationPermission] = useState<
-    NotificationPermission | 'unsupported'
-  >(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      return 'unsupported';
-    }
-    return Notification.permission;
-  });
+  const [notificationPermission, setNotificationPermission] =
+    useState<OsNotifyPermission>(initialNotifyPermission);
+  useEffect(() => {
+    // Re-check when the app comes back to the front (the user may have changed phone settings).
+    const refresh = () => {
+      void notifyPermission().then(setNotificationPermission);
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, []);
 
   // Navigation & overlay state
   const [view, setView] = useState<MainView>('documents');
@@ -355,34 +369,7 @@ export default function App() {
   }, []);
 
   const dispatchBrowserNotification = useCallback((title: string, body: string) => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    if (Notification.permission !== 'granted') return;
-    try {
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.ready
-          .then((reg) => {
-            if (reg && typeof reg.showNotification === 'function') {
-              return reg.showNotification(title, {
-                body,
-                icon: '/pwa-192x192.png',
-                tag: `fd-alert-${Date.now()}`,
-              });
-            }
-            new Notification(title, { body, icon: '/pwa-192x192.png' });
-          })
-          .catch(() => {
-            try {
-              new Notification(title, { body });
-            } catch {
-              // ignore browser notification restriction
-            }
-          });
-      } else {
-        new Notification(title, { body });
-      }
-    } catch {
-      // ignore Notification constructor restriction in sandboxed environments
-    }
+    showOsNotification(title, body);
   }, []);
 
   const buildNotificationForRule = useCallback(
@@ -480,17 +467,20 @@ export default function App() {
     ]
   );
 
+  // Live security feeds: refresh in the background and announce new items.
+  const securityFeeds = useSecurityFeeds((newItems) => {
+    if (!loadFeedSettings().notifyNew) return;
+    const title =
+      newItems.length === 1 ? `New: ${newItems[0].feedTitle}` : `${newItems.length} new security feed items`;
+    const body = newItems
+      .slice(0, 3)
+      .map((i) => i.title)
+      .join(' · ');
+    showOsNotification(title, body);
+  });
+
   const handleRequestNotificationPermission = useCallback(async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      setNotificationPermission('unsupported');
-      return;
-    }
-    try {
-      const result = await Notification.requestPermission();
-      setNotificationPermission(result);
-    } catch {
-      setNotificationPermission(Notification.permission);
-    }
+    setNotificationPermission(await requestNotifyPermission());
   }, []);
 
   const handleExecuteNotificationAction = useCallback((notif: AppNotification) => {
@@ -782,6 +772,7 @@ export default function App() {
     { id: 'graph', label: 'Knowledge Map', shortLabel: 'Map', icon: Network },
     { id: 'recall', label: 'Recall', shortLabel: 'Recall', icon: Brain },
     { id: 'quizzes', label: 'Quizzes', shortLabel: 'Quiz', icon: HelpCircle },
+    { id: 'feeds', label: 'Feeds', shortLabel: 'Feeds', icon: Rss },
   ];
 
   const renderSidebarContent = () => (
@@ -986,6 +977,7 @@ export default function App() {
               >
                 {item.label}
                 {item.id === 'recall' && dueCountTotal > 0 ? ` (${dueCountTotal})` : ''}
+                {item.id === 'feeds' && securityFeeds.unread > 0 ? ` (${securityFeeds.unread})` : ''}
               </button>
             );
           })}
@@ -1046,6 +1038,8 @@ export default function App() {
             <div className="max-w-4xl mx-auto px-6 py-16 text-center text-sm text-slate-500">
               Loading offline workspace...
             </div>
+          ) : view === 'feeds' ? (
+            <FeedsView feeds={securityFeeds} isOnline={isOnline} />
           ) : view === 'documents' ? (
             activeDocument ? (
               <DocumentWorkbench
@@ -1368,7 +1362,7 @@ export default function App() {
       {/* Android / Mobile Bottom Thumb Navigation (<= 56px, touches >= 44px) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F141B]/95 backdrop-blur grid grid-cols-5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F141B]/95 backdrop-blur grid grid-cols-6"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -1477,6 +1471,7 @@ export default function App() {
         </div>
       )}
 
+      <SelectionListen />
       <OfflineIndicator />
     </div>
   );

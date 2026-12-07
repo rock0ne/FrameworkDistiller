@@ -25,6 +25,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BookDigestView } from './BookDigestView';
+import { ListenButton } from './ListenButton';
 import { EmbeddedLabIde } from './EmbeddedLabIde';
 import { DocumentReaderView } from './DocumentReaderView';
 import { extractOfflineHandsOnCommands } from '../lib/localExtract';
@@ -949,9 +950,10 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
                             Key Outcomes After Reading
                           </h2>
                         </div>
-                        <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        <span className="ml-auto text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
                           {attained} / {total} attained · {pct}%
                         </span>
+                        <ListenButton />
                       </div>
                       <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                         <div
@@ -1403,8 +1405,11 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
         <div className="space-y-8">
           {/* Big-Picture Schema */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] p-6 space-y-2">
-            <div className="text-xs font-medium text-blue-700 dark:text-blue-400">
-              Dimension 1 · Schema Integration (Big Picture)
+            <div className="flex items-center justify-between gap-3">
+              <div data-no-speak className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                Dimension 1 · Schema Integration (Big Picture)
+              </div>
+              <ListenButton />
             </div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               How This Fits Into Your Wider Knowledge Network
@@ -1417,13 +1422,16 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
           {/* 4-Layer Vertical Translation Drill (CISA <-> CISSP <-> CySA+ <-> BTL2) + Teacher Extraction */}
           {document.deepProcessing.verticalTranslation && (
             <section className="space-y-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  4-Layer Vertical Translation & Teacher Extraction
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Connect every concept up and down your cybersecurity stack so it rewrites your mental network instead of decaying as isolated facts.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    4-Layer Vertical Translation & Teacher Extraction
+                  </h2>
+                  <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Connect every concept up and down your cybersecurity stack so it rewrites your mental network instead of decaying as isolated facts.
+                  </p>
+                </div>
+                <ListenButton />
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] divide-y divide-slate-200 dark:divide-slate-800">
                 {[
@@ -1490,9 +1498,12 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
           {/* Compare & Contrast Matrix */}
           {document.deepProcessing.comparisons.length > 0 && (
             <section className="space-y-3">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Compare & Contrast Matrix
-              </h2>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Compare & Contrast Matrix
+                </h2>
+                <ListenButton />
+              </div>
               <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
@@ -1532,9 +1543,12 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
           {/* Mental Model Analogies */}
           {document.deepProcessing.analogies.length > 0 && (
             <section className="space-y-3">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Mental Model Analogies
-              </h2>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Mental Model Analogies
+                </h2>
+                <ListenButton />
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {document.deepProcessing.analogies.map((an) => (
                   <div
@@ -1750,13 +1764,15 @@ export const DocumentWorkbench: React.FC<DocumentWorkbenchProps> = ({
               {document.qaHistory.map((qa) => (
                 <div
                   key={qa.id}
+                  data-speak-root
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] p-5 space-y-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div data-no-speak className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>{LENS_META[qa.lens].label}</span>
-                    <span className="font-mono tabular-nums">
+                    <span className="ml-auto font-mono tabular-nums">
                       {new Date(qa.createdAt).toLocaleDateString()}
                     </span>
+                    <ListenButton text={`${qa.question}\n${qa.answer}`} />
                   </div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {qa.question}

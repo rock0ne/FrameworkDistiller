@@ -1,4 +1,5 @@
 import type { AppDatabaseSnapshot } from '../types';
+import { sha256Pure } from './sha256';
 
 const DB_NAME = 'framework-distiller-db';
 const DB_VERSION = 1;
@@ -56,19 +57,21 @@ export async function saveWorkspaceSnapshot(snapshot: AppDatabaseSnapshot): Prom
   }
 }
 
-export async function computeSha256Hex(text: string): Promise<string> {
+/** SHA-256 of raw bytes: Web Crypto when available, otherwise a real pure-JS SHA-256. */
+export async function sha256HexOfBytes(bytes: Uint8Array): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const encoded = new TextEncoder().encode(text);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(hashBuffer))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    try {
+      const hashBuffer = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+      return Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // fall through to the pure-JS implementation
+    }
   }
-  // Deterministic fallback hash only if Web Crypto is unavailable
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, '0').repeat(8);
+  return sha256Pure(bytes);
+}
+
+export async function computeSha256Hex(text: string): Promise<string> {
+  return sha256HexOfBytes(new TextEncoder().encode(text));
 }

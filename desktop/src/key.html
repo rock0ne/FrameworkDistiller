@@ -59,7 +59,7 @@
     <button class="primary" id="save">Save and restart</button>
     <button class="ghost" id="skip">Not now</button>
   </div>
-  <div class="note">Keys are stored on this PC only, encrypted with your Windows account. Read-aloud voices and voice transcription use Gemini, so keep a Gemini key for those. Change these any time from File &gt; AI provider &amp; API keys…</div>
+  <div class="note">Keys are stored on this PC only, encrypted with your Windows account. The offline Kokoro voices need no key; Gemini and ChatGPT voices use those keys, and voice transcription uses Gemini. Change these any time from File &gt; AI provider &amp; API keys…</div>
 </main>
 <script>
   const ids = ['gemini', 'anthropic', 'openai'];
@@ -96,11 +96,16 @@
       return;
     }
     for (const p of ids) if (keys[p]) clear.delete(p);
-    window.distillerKey.save({
-      provider,
-      keys,
-      clear: [...clear],
-      models: { anthropic: document.getElementById('m-anthropic').value, openai: document.getElementById('m-openai').value },
+    Promise.resolve(
+      window.distillerKey.save({
+        provider,
+        keys,
+        clear: [...clear],
+        models: { anthropic: document.getElementById('m-anthropic').value, openai: document.getElementById('m-openai').value },
+      })
+    ).catch((err) => {
+      const text = String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      document.getElementById('msg').textContent = text;
     });
   };
   document.getElementById('skip').onclick = () => window.distillerKey.skip();

@@ -21,6 +21,8 @@ import { formatDigestDate, getDigestDepthMeta } from '../lib/digestPipeline';
 import { buildBookDigestPipeline } from '../lib/digestRunner';
 import type { DigestBuildProgress } from '../lib/digestRunner';
 import { buildOfflineBookDigest } from '../lib/offlineDigest';
+import { ListenButton } from './ListenButton';
+import { describeExtraction } from '../lib/extraction';
 
 interface BookDigestViewProps {
   document: StudyDocument;
@@ -37,7 +39,19 @@ const PageChips: React.FC<{
   ocrWarning?: boolean;
   onOpenPage: (pageNumber: number) => void;
 }> = ({ pages, ocrWarning, onOpenPage }) => {
-  if (!pages || pages.length === 0) return null;
+  if (!pages || pages.length === 0) {
+    // No valid source page was found for this line: say so instead of inventing one.
+    return (
+      <span
+        data-no-speak
+        title="No page in the book could be matched to this line. Treat it as unsourced."
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
+      >
+        <AlertTriangle className="w-3 h-3 shrink-0" />
+        no source page
+      </span>
+    );
+  }
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 align-baseline">
       {pages.slice(0, 6).map((p) => (
@@ -53,6 +67,7 @@ const PageChips: React.FC<{
       ))}
       {ocrWarning && (
         <span
+          data-no-speak
           title="Cited page had low OCR text quality — tap the page link to verify directly against the page."
           className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap"
         >
@@ -419,7 +434,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
   const visibleWatchOuts =
     depth === 'full' ? digest.watch_out : digest.watch_out.filter((w) => w.depth === 'core');
 
-  const coveragePassing = digest.coverage.scorePct >= 85;
+  // Older digests have no `assessed` flag; treat zero questions as not assessed either way.
+  const coverageAssessed = digest.coverage.assessed !== false && digest.coverage.total > 0;
+  const coveragePassing = coverageAssessed && digest.coverage.scorePct >= 85;
+  const coverageSampled =
+    digest.coverage.chaptersSampled !== undefined &&
+    digest.coverage.chaptersTotal !== undefined &&
+    digest.coverage.chaptersSampled < digest.coverage.chaptersTotal;
+  const offlineChecked = digest.verification.method === 'deterministic' || digest.modelUsed.startsWith('offline-local');
+  const extractionNote = describeExtraction(document.extraction);
   const bookTypeInfo = BOOK_TYPE_META[digest.book_type] ?? BOOK_TYPE_META.practitioner;
 
   return (
@@ -451,8 +474,20 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
               title="Inspect Prompt E chapter coverage questions and Stage 3 page verification results"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              Coverage {digest.coverage.scorePct}% ({digest.coverage.answered}/{digest.coverage.total})
+              {coverageAssessed
+                ? `Coverage ${digest.coverage.scorePct}% (${digest.coverage.answered}/${digest.coverage.total})${
+                    coverageSampled
+                      ? ` · ${digest.coverage.chaptersSampled} of ${digest.coverage.chaptersTotal} chapters tested`
+                      : ''
+                  }`
+                : 'Coverage not assessed'}
             </button>
+            {offlineChecked && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700 dark:text-amber-400">Not AI-checked</span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -528,6 +563,16 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           </p>
         </div>
 
+        {extractionNote && (
+          <div
+            role="note"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{extractionNote} Use OCR repair on those pages to include them.</span>
+          </div>
+        )}
+
         {buildError && (
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-200">
             <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -553,10 +598,24 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                   Coverage & Page Verification Audit
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                  {digest.verification.supportedCount} verified supported ·{' '}
-                  {digest.verification.fixedCount} refined against page ·{' '}
-                  {digest.verification.removedCount + digest.verification.deterministicDropped} dropped
-                  {digest.coverage.refinedOnce ? ' · Coverage gap pass applied' : ''}
+                  {offlineChecked
+                    ? `Offline build: items are taken from the book's own sentences but no AI checked them · ${
+                        digest.verification.deterministicDropped
+                      } dropped by rule checks`
+                    : `${digest.verification.supportedCount} verified supported · ${
+                        digest.verification.fixedCount
+                      } refined against page · ${
+                        digest.verification.removedCount + digest.verification.deterministicDropped
+                      } dropped${
+                        digest.verification.unverifiedCount
+                          ? ` · ${digest.verification.unverifiedCount} not checked`
+                          : ''
+                      }`}
+                  {digest.coverage.refinedOnce
+                    ? offlineChecked
+                      ? ' · Missed facts added after scoring (score is from before)'
+                      : ' · Coverage gap pass applied'
+                    : ''}
                   {digest.ocrPoorPages.length > 0
                     ? ` · ${digest.ocrPoorPages.length} low-OCR pages flagged`
                     : ''}
@@ -605,7 +664,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
       {digest.tldr && digest.tldr.lines.length > 0 && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#131922] p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+            <div data-no-speak className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
               <span className="font-mono tracking-wider text-blue-700 dark:text-blue-400">
                 TL;DR
               </span>
@@ -616,6 +675,8 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                 30-Second Brief
               </span>
             </div>
+            <div className="flex items-center gap-2">
+            <ListenButton />
             <button
               type="button"
               onClick={handleCopyTldr}
@@ -633,6 +694,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                 </>
               )}
             </button>
+            </div>
           </div>
 
           {/* Line 1: What the book gives you */}
@@ -687,6 +749,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             1. The point
           </h2>
+          <ListenButton className="ml-auto" />
           <PageChips
             pages={digest.point.pages}
             ocrWarning={digest.point.ocrWarning}
@@ -705,6 +768,7 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               2. Five most important ideas
             </h2>
+            <ListenButton className="ml-auto" />
             <button
               type="button"
               onClick={() => setDepth('core')}
@@ -767,10 +831,11 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                     Key Insights
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     10-minute read · Non-obvious, decision-changing points vetted against the pages.
                   </p>
                 </div>
+                <ListenButton />
               </div>
 
               <ol className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
@@ -820,9 +885,10 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   Summary
                 </h2>
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                <span data-no-speak className="ml-auto text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   5-minute read · {digest.summary.wordCount} words
                 </span>
+                <ListenButton />
               </div>
 
               {/* 1. Purpose and reader */}
@@ -905,13 +971,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           {/* SPEC §3 SECTION 2: CORE IDEAS (5-12) */}
           {digest.core_ideas.length > 0 && (
             <section className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-              <div>
+              <div className="flex flex-wrap items-start justify-between gap-3"><div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   2. Core ideas
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Ranked by how much of the book rests on each idea and the cost of missing it.
                 </p>
+              </div>
+                <ListenButton />
               </div>
 
               <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
@@ -973,10 +1041,11 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                     3. Essential details
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Exact numbers, thresholds, commands, syntax, IDs, field names, and definitions copied as printed.
                   </p>
                 </div>
+                <ListenButton className="ml-auto" />
                 {depth === 'core' && digest.details.length > visibleDetails.length && (
                   <button
                     type="button"
@@ -1032,13 +1101,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           {/* SPEC §3 SECTION 4: WHAT TO DO */}
           {visibleActions.length > 0 && (
             <section className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-              <div>
+              <div className="flex flex-wrap items-start justify-between gap-3"><div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   4. What to do
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Recommended actions in the sequence the book presents them, with when each applies.
                 </p>
+              </div>
+                <ListenButton />
               </div>
 
               <ol className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
@@ -1076,13 +1147,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           {/* SPEC §3 SECTION 5: WATCH OUT */}
           {visibleWatchOuts.length > 0 && (
             <section className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-              <div>
+              <div className="flex flex-wrap items-start justify-between gap-3"><div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   5. Watch out
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Mistakes the book explicitly warns against and boundary cases where its advice changes.
                 </p>
+              </div>
+                <ListenButton />
               </div>
 
               <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
@@ -1110,13 +1183,15 @@ export const BookDigestView: React.FC<BookDigestViewProps> = ({
           {/* SPEC §3 SECTION 6: CHAPTER MAP (Full digest only, with expandable 3-5 sentence per-chapter summary!) */}
           {depth === 'full' && digest.chapter_map.length > 0 && (
             <section className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-              <div>
+              <div className="flex flex-wrap items-start justify-between gap-3"><div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   6. Chapter map
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p data-no-speak className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   What each chapter holds and why you would open it. Expand any chapter for a 3–5 sentence summary.
                 </p>
+              </div>
+                <ListenButton />
               </div>
 
               <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">

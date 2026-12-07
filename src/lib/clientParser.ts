@@ -1,5 +1,6 @@
-import type { DocumentSection } from '../types';
-import { computeSha256Hex } from './db';
+import type { DocumentSection, ExtractionManifest } from '../types';
+import { computeSha256Hex, sha256HexOfBytes } from './db';
+import { pageManifest } from './extraction';
 import { splitIntoSections } from './localExtract';
 import {
   pickCleanSectionTitle,
@@ -16,18 +17,14 @@ export interface ClientParsedDocument {
   sha256: string;
   charCount: number;
   sections: DocumentSection[];
+  /** What was kept from the file; PDFs list pages with no readable text. */
+  extraction?: ExtractionManifest;
 }
 
 async function computeArrayBufferSha256(buffer: ArrayBuffer): Promise<string> {
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const hashBuf = await crypto.subtle.digest('SHA-256', buffer);
-    return Array.from(new Uint8Array(hashBuf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  }
-  // Fallback deterministic fingerprint for non-secure contexts
-  const sample = new TextDecoder('utf-8', { fatal: false }).decode(buffer.slice(0, 65536));
-  return computeSha256Hex(`${buffer.byteLength}:${sample}`);
+  // Real SHA-256 of the whole file: Web Crypto when available, otherwise a pure-JS SHA-256
+  // (the old fallback hashed only a sample and labelled it SHA-256).
+  return sha256HexOfBytes(new Uint8Array(buffer));
 }
 
 function stripHtmlClient(html: string): string {
@@ -212,6 +209,7 @@ export async function parseFileInBrowser(
       const pages = Array.isArray(text) ? text : [String(text || '')];
       const isShortPdf = pages.length <= 3;
       const sections: DocumentSection[] = [];
+      const unreadablePages: number[] = [];
 
       pages.forEach((pageText, idx) => {
         const rawPage = String(pageText || '').replace(/\r\n/g, '\n').trim();
@@ -242,6 +240,8 @@ export async function parseFileInBrowser(
             pageNumber: idx + 1,
             ocrPoor: quality.ocrPoor,
           });
+        } else {
+          unreadablePages.push(idx + 1);
         }
       });
 
@@ -252,9 +252,9 @@ export async function parseFileInBrowser(
       }
 
       const resolvedTitle = overrides.title?.trim() || fallbackTitle || 'Imported PDF';
+      // Every readable page is kept: the old 600-page cap silently dropped the end of long books.
       const cleanedSections = stripRepeatingHeadersFooters(sections, resolvedTitle);
-      const capped = cleanedSections.slice(0, 600);
-      const charCount = capped.reduce((sum, s) => sum + s.content.length, 0);
+      const charCount = cleanedSections.reduce((sum, s) => sum + s.content.length, 0);
       return {
         title: resolvedTitle,
         version: overrides.version?.trim() || 'Local copy',
@@ -262,7 +262,8 @@ export async function parseFileInBrowser(
         format: 'pdf',
         sha256,
         charCount,
-        sections: capped,
+        sections: cleanedSections,
+        extraction: pageManifest(pages.length, cleanedSections, unreadablePages),
       };
     } finally {
       const destroyable = pdf as unknown as { destroy?: () => Promise<void> | void };

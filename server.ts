@@ -24,6 +24,17 @@ import {
   isMostlySymbolsOrNonWords,
   scorePageTextQuality,
 } from './src/lib/digestPipeline.ts';
+import { pageManifest, sectionManifest } from './src/lib/extraction.ts';
+import type { ExtractionManifest } from './src/types.ts';
+import { OutboundFetchError, safeOutboundFetch } from './src/lib/safeFetch.ts';
+import dns from 'node:dns';
+
+/** All addresses a host name resolves to (empty in the Android build, which has no DNS API). */
+async function resolvePublicHost(hostname: string): Promise<string[]> {
+  if (!dns?.promises?.lookup) return [];
+  const results = await dns.promises.lookup(hostname, { all: true });
+  return results.map((r) => r.address);
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -312,10 +323,11 @@ function splitTextToSections(rawText: string): ParsedSection[] {
         content: acc.trim(),
       });
     }
-    return chunks.slice(0, 120);
+    // No cap: every chunk is kept so nothing is silently dropped (P0 integrity).
+    return chunks;
   }
 
-  return sections.slice(0, 120);
+  return sections;
 }
 
 async function parseBufferByFormat(
@@ -328,6 +340,7 @@ async function parseBufferByFormat(
   detectedVersion?: string;
   sections: ParsedSection[];
   charCount: number;
+  extraction?: ExtractionManifest;
 }> {
   const ext = path.extname(filename).toLowerCase().replace('.', '');
 
@@ -355,6 +368,7 @@ async function parseBufferByFormat(
     const pages = Array.isArray(text) ? text : [String(text || '')];
     const isShortPdf = pages.length <= 3;
     const sections: ParsedSection[] = [];
+    const unreadablePages: number[] = [];
     pages.forEach((pageText, idx) => {
       const rawPage = String(pageText || '').replace(/\r\n/g, '\n').trim();
       let cleaned = sanitizeExtractedText(rawPage);
@@ -376,16 +390,23 @@ async function parseBufferByFormat(
           pageNumber: idx + 1,
           ocrPoor: quality.ocrPoor,
         });
+      } else {
+        unreadablePages.push(idx + 1);
       }
     });
     if (sections.length === 0) {
       throw new Error('This PDF contains no readable text layer (it may be an image-only scan).');
     }
     const fallbackName = filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+    // Every readable page is kept (the old 600-page cap silently dropped the rest of long books).
     const cleanedSections = stripRepeatingHeadersFooters(sections, fallbackName);
-    const capped = cleanedSections.slice(0, 600);
-    const charCount = capped.reduce((sum, s) => sum + s.content.length, 0);
-    return { format: 'pdf', sections: capped, charCount };
+    const charCount = cleanedSections.reduce((sum, s) => sum + s.content.length, 0);
+    return {
+      format: 'pdf',
+      sections: cleanedSections,
+      charCount,
+      extraction: pageManifest(pages.length, cleanedSections, unreadablePages),
+    };
   }
 
   if (ext === 'docx' || mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
@@ -666,6 +687,7 @@ async function createServer() {
         sha256,
         charCount: parsed.charCount,
         sections: parsed.sections,
+        extraction: parsed.extraction ?? sectionManifest(parsed.sections.length),
       });
     } catch (err) {
       const { status, message } = formatApiError(err);
@@ -684,50 +706,79 @@ async function createServer() {
         });
       }
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 25000);
-      const response = await fetch(url, {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: { 'User-Agent': 'FrameworkDistiller/2.0' },
-      });
-      clearTimeout(timeout);
+      // Every redirect hop is checked against the allowlist and for private addresses
+      // before it is requested, not only the final URL after the fact.
+      let fetched: Awaited<ReturnType<typeof safeOutboundFetch>>;
+      try {
+        fetched = await safeOutboundFetch(url, {
+          allowUrl: (u) => isAllowedOfficialUrl(u.href),
+          notAllowedMessage: 'Redirected outside approved official standards hosts. Import aborted.',
+          resolveHost: resolvePublicHost,
+          timeoutMs: 25000,
+          maxBytes: 25 * 1024 * 1024,
+          headers: { 'User-Agent': 'FrameworkDistiller/2.0' },
+        });
+      } catch (err) {
+        if (err instanceof OutboundFetchError) return res.status(400).json({ error: err.message });
+        throw err;
+      }
 
-      if (!response.ok) {
+      if (!fetched.ok) {
         return res.status(400).json({
-          error: `Official source returned HTTP ${response.status}. Verify the direct document URL.`,
+          error: `Official source returned HTTP ${fetched.status}. Verify the direct document URL.`,
         });
       }
-      if (!isAllowedOfficialUrl(response.url)) {
-        return res.status(400).json({
-          error: 'Redirected outside approved official standards hosts. Import aborted.',
-        });
-      }
 
-      const arrBuf = await response.arrayBuffer();
-      if (arrBuf.byteLength > 25 * 1024 * 1024) {
-        return res.status(400).json({ error: 'Remote document exceeds the 25 MB limit.' });
-      }
-
-      const buffer = Buffer.from(arrBuf);
+      const finalUrl = fetched.finalUrl;
+      const buffer = Buffer.from(fetched.body);
       const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-      const contentType = response.headers.get('content-type') || '';
-      const urlFilename = path.basename(new URL(response.url).pathname) || 'official-document';
+      const contentType = fetched.contentType;
+      const urlFilename = path.basename(new URL(finalUrl).pathname) || 'official-document';
       const parsed = await parseBufferByFormat(buffer, urlFilename, contentType.split(';')[0].trim());
 
       return res.json({
         title: (typeof title === 'string' && title.trim()) || parsed.detectedTitle || urlFilename,
         version: (typeof version === 'string' && version.trim()) || parsed.detectedVersion || 'Official release',
         publicationDate: (typeof publicationDate === 'string' && publicationDate.trim()) || 'Published',
-        sourceUrl: response.url,
+        sourceUrl: finalUrl,
         format: parsed.format,
         sha256,
         charCount: parsed.charCount,
         sections: parsed.sections,
+        extraction: parsed.extraction ?? sectionManifest(parsed.sections.length),
       });
     } catch (err) {
       const { status, message } = formatApiError(err);
       return res.status(status).json({ error: message });
+    }
+  });
+
+  // RSS / Atom security feeds: fetched here so the page is not blocked by cross-site rules.
+  app.post('/api/feed', async (req: Request, res: Response) => {
+    try {
+      const { url } = req.body ?? {};
+      // Refuses local/private addresses on every hop so the feed box cannot be used to
+      // probe this PC or the home network.
+      const fetched = await safeOutboundFetch(String(url ?? ''), {
+        resolveHost: resolvePublicHost,
+        timeoutMs: 20000,
+        maxBytes: 5 * 1024 * 1024,
+        headers: {
+          'User-Agent': 'FrameworkDistiller/1.0 (RSS reader)',
+          Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+        },
+      });
+      if (!fetched.ok) {
+        return res.status(502).json({ error: `Feed returned HTTP ${fetched.status}.` });
+      }
+      res.setHeader('Content-Type', 'text/xml; charset=utf-8');
+      return res.send(Buffer.from(fetched.body).toString('utf8'));
+    } catch (err) {
+      if (err instanceof OutboundFetchError) {
+        const status = err.code === 'bad_url' || err.code === 'blocked_host' ? 400 : err.code === 'too_large' ? 413 : 502;
+        return res.status(status).json({ error: err.message });
+      }
+      return res.status(502).json({ error: 'Could not reach this feed.' });
     }
   });
 
@@ -1952,7 +2003,13 @@ ${chapterText.slice(0, 78000)}
 
         // Verify verbatim quote against cited page(s) using OCR-tolerant fuzzy matcher
         const citedTexts = uniquePages.map((p) => pageSlices.get(p) || '').filter(Boolean);
-        if (item.quote && citedTexts.length > 0 && !fuzzyQuoteMatchesPages(item.quote, citedTexts)) {
+        // A note with no quote, or citing pages this request never contained, cannot be
+        // checked, so it is dropped (an empty quote used to skip the check entirely).
+        if (!item.quote || !item.quote.trim() || citedTexts.length === 0) {
+          droppedCount += 1;
+          continue;
+        }
+        if (!fuzzyQuoteMatchesPages(item.quote, citedTexts)) {
           // If quote didn't match the cited page, check if it actually belongs to another page in the chapter
           let relocatedPage: number | null = null;
           for (const [pNum, pTxt] of pageSlices.entries()) {

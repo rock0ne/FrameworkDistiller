@@ -220,9 +220,12 @@ export const AlertsTriggersView: React.FC<AlertsTriggersViewProps> = ({
               OS Notifications Enabled
             </span>
           ) : notificationPermission === 'denied' ? (
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-300 whitespace-nowrap">
-              <BellOff className="w-3.5 h-3.5" />
-              OS Notifications Blocked (Using In-App)
+            <span
+              title="Turn them on in your phone or Windows settings: Apps › Framework Distiller › Notifications"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-300"
+            >
+              <BellOff className="w-3.5 h-3.5 shrink-0" />
+              Notifications off: turn on in Settings › Apps › Framework Distiller (using in-app alerts)
             </span>
           ) : notificationPermission === 'default' ? (
             <button

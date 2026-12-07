@@ -6,6 +6,7 @@
 //  4. shows a settings sheet to pick Gemini, Claude or ChatGPT and add keys;
 //  5. starts the normal React app.
 import { Buffer } from 'buffer';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const PROVIDERS = ['gemini', 'anthropic', 'openai'] as const;
 type Provider = (typeof PROVIDERS)[number];
@@ -22,6 +23,57 @@ const LS = {
   seen: 'fd.keyPromptSeen',
 };
 
+// ---------- API key storage ----------
+// On the phone, keys are kept by the native SecureKeys plugin (AES-GCM with a key held in
+// the Android Keystore), not in WebView localStorage. They are loaded into memory once at
+// start-up because the AI calls are made from this WebView. Keys saved in localStorage by
+// v1.0.0 are moved into the secure store on first launch and deleted from localStorage.
+interface SecureKeysPlugin {
+  getAll(): Promise<{ values: Record<string, string> }>;
+  set(opts: { name: string; value: string }): Promise<void>;
+  remove(opts: { name: string }): Promise<void>;
+}
+const secure = Capacitor.isNativePlatform() ? registerPlugin<SecureKeysPlugin>('SecureKeys') : null;
+const keyCache: Partial<Record<Provider, string>> = {};
+
+async function loadKeys(): Promise<void> {
+  if (!secure) {
+    // Browser preview of the Android build only: no native store, keep the old behaviour.
+    for (const p of PROVIDERS) keyCache[p] = localStorage.getItem(LS.key(p)) || '';
+    return;
+  }
+  try {
+    const { values } = await secure.getAll();
+    for (const p of PROVIDERS) keyCache[p] = values[LS.key(p)] || '';
+    for (const p of PROVIDERS) {
+      const legacy = localStorage.getItem(LS.key(p));
+      if (!legacy) continue;
+      if (!keyCache[p]) {
+        await secure.set({ name: LS.key(p), value: legacy });
+        keyCache[p] = legacy;
+      }
+      localStorage.removeItem(LS.key(p));
+    }
+  } catch (err) {
+    console.warn('Secure key store unavailable:', err);
+  }
+}
+
+async function saveKey(p: Provider, value: string | null): Promise<void> {
+  if (!secure) {
+    if (value) localStorage.setItem(LS.key(p), value);
+    else localStorage.removeItem(LS.key(p));
+  } else if (value) {
+    await secure.set({ name: LS.key(p), value });
+  } else {
+    await secure.remove({ name: LS.key(p) });
+  }
+  keyCache[p] = value || '';
+}
+
+const getKey = (p: Provider) => keyCache[p] || '';
+await loadKeys();
+
 const g = globalThis as any;
 g.Buffer = g.Buffer || Buffer;
 g.global = g.global || g;
@@ -31,9 +83,9 @@ g.process.env.NODE_ENV = 'production';
 const envGetter = (name: string, read: () => string) =>
   Object.defineProperty(g.process.env, name, { get: read, configurable: true, enumerable: true });
 envGetter('AI_PROVIDER', () => localStorage.getItem(LS.provider) || 'gemini');
-envGetter('GEMINI_API_KEY', () => localStorage.getItem(LS.key('gemini')) || '');
-envGetter('ANTHROPIC_API_KEY', () => localStorage.getItem(LS.key('anthropic')) || '');
-envGetter('OPENAI_API_KEY', () => localStorage.getItem(LS.key('openai')) || '');
+envGetter('GEMINI_API_KEY', () => getKey('gemini'));
+envGetter('ANTHROPIC_API_KEY', () => getKey('anthropic'));
+envGetter('OPENAI_API_KEY', () => getKey('openai'));
 envGetter('ANTHROPIC_MODEL', () => localStorage.getItem(LS.model('anthropic')) || '');
 envGetter('OPENAI_MODEL', () => localStorage.getItem(LS.model('openai')) || '');
 g.process.exit = () => undefined;
@@ -46,7 +98,7 @@ const currentProvider = (): Provider => {
   const p = localStorage.getItem(LS.provider) as Provider | null;
   return p && PROVIDERS.includes(p) ? p : 'gemini';
 };
-const anyKey = () => PROVIDERS.some((p) => Boolean(localStorage.getItem(LS.key(p))));
+const anyKey = () => PROVIDERS.some((p) => Boolean(getKey(p)));
 
 // ---------- settings sheet ----------
 const inputCss =
@@ -59,7 +111,7 @@ function showKeyPrompt(reason?: string) {
     <div style="margin-top:10px">
       <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-bottom:4px">
         <span>${LABEL[p]} key (${SOURCE[p]})</span>
-        <span><span data-saved="${p}" style="color:#34d399">${localStorage.getItem(LS.key(p)) ? 'saved' : ''}</span>
+        <span><span data-saved="${p}" style="color:#34d399">${getKey(p) ? 'saved' : ''}</span>
         <button data-clear="${p}" style="background:none;border:0;color:#f87171;font-size:12px;padding:0 0 0 6px">Remove</button></span>
       </div>
       <input data-key="${p}" type="password" autocomplete="off" spellcheck="false" placeholder="Paste to add or replace" style="${inputCss}" />
@@ -95,7 +147,7 @@ function showKeyPrompt(reason?: string) {
           <button id="fd-key-save" style="flex:1;padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-weight:600;font-size:14px">Save</button>
           <button id="fd-key-skip" style="padding:10px 14px;border:0;border-radius:9px;background:#1e293b;color:#cbd5e1;font-weight:600;font-size:14px">Not now</button>
         </div>
-        <div style="font-size:11px;color:#64748b;margin-top:10px;line-height:1.45">Keys are stored only on this phone. Read-aloud voices and voice transcription use Gemini, so keep a Gemini key for those. Change these any time with the key button in the bottom-left corner.</div>
+        <div style="font-size:11px;color:#64748b;margin-top:10px;line-height:1.45">Keys are stored only on this phone, encrypted with the Android Keystore. The offline Kokoro voices need no key; Gemini and ChatGPT voices use those keys, and voice transcription uses Gemini. Change these any time with the key button in the bottom-left corner.</div>
       </div>
     </div>`;
   document.body.appendChild(wrap);
@@ -130,17 +182,22 @@ function showKeyPrompt(reason?: string) {
     wrap.remove();
   };
   q<HTMLButtonElement>('#fd-key-skip').onclick = close;
-  q<HTMLButtonElement>('#fd-key-save').onclick = () => {
+  q<HTMLButtonElement>('#fd-key-save').onclick = async () => {
     const typed: Partial<Record<Provider, string>> = {};
     for (const p of PROVIDERS) typed[p] = q<HTMLInputElement>(`[data-key="${p}"]`).value.trim();
-    const willHave = typed[chosen] || (localStorage.getItem(LS.key(chosen)) && !clear.has(chosen));
+    const willHave = typed[chosen] || (getKey(chosen) && !clear.has(chosen));
     if (!willHave) {
       q<HTMLElement>('#fd-key-msg').textContent = `Add a ${LABEL[chosen]} key, or pick another provider.`;
       return;
     }
-    for (const p of PROVIDERS) {
-      if (typed[p]) localStorage.setItem(LS.key(p), typed[p]!);
-      else if (clear.has(p)) localStorage.removeItem(LS.key(p));
+    try {
+      for (const p of PROVIDERS) {
+        if (typed[p]) await saveKey(p, typed[p]!);
+        else if (clear.has(p)) await saveKey(p, null);
+      }
+    } catch (err) {
+      q<HTMLElement>('#fd-key-msg').textContent = `Could not save the key: ${err instanceof Error ? err.message : err}`;
+      return;
     }
     for (const p of ['anthropic', 'openai'] as Provider[]) {
       const m = q<HTMLInputElement>(`[data-model="${p}"]`).value.trim();

@@ -31,6 +31,7 @@ export default defineConfig({
       { find: /^(node:)?path$/, replacement: shim('path.ts') },
       { find: /^(node:)?url$/, replacement: shim('url.ts') },
       { find: /^(node:)?crypto$/, replacement: shim('crypto.ts') },
+      { find: /^(node:)?dns$/, replacement: shim('dns.ts') },
       { find: /^mammoth$/, replacement: path.resolve(__dirname, 'node_modules/mammoth/mammoth.browser.js') },
       { find: '@', replacement: path.resolve(__dirname, '.') },
     ],

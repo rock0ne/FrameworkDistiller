@@ -41,4 +41,6 @@
     <!-- Feynman voice explanations record from the microphone -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Study reminders and new security feed items -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>
