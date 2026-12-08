@@ -852,6 +852,46 @@ ${text}
     }
   });
 
+  // Remediation for one CVE, written only from the official facts sent (1.1.1).
+  // Links are not asked for: the app keeps NVD/CISA's own references.
+  app.post('/api/cve/solution', async (req: Request, res: Response) => {
+    try {
+      const facts = req.body?.facts;
+      const cveId = String(facts?.cveId ?? '');
+      if (!/^CVE-\d{4}-\d{4,}$/.test(cveId)) {
+        return res.status(400).json({ error: 'A CVE ID is required.' });
+      }
+      const ai = getGenAIClient();
+      const response = await generateContentResilient(ai, {
+        contents: `--- CVE RECORD ---\n${JSON.stringify(facts).slice(0, 16000)}\n--- END CVE RECORD ---`,
+        config: {
+          systemInstruction:
+            'You help a security engineer fix one vulnerability. Using the CVE record given, write: summary (2 sentences: what it is and the risk), actions (3-7 concrete remediation steps in priority order; if CISA has a required action, it comes first), fixed_versions (from the affected-version data only; empty if not stated), workarounds (temporary mitigations if patching must wait; only well-established ones for this kind of weakness), detection (2-4 ways to check whether it was exploited or whether a system is exposed). Never invent version numbers, product names or URLs; say "check the vendor advisory" when the record does not say. Keep the CVE ID and product names exactly as written. Plain text, no markdown.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              actions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              fixed_versions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              workarounds: { type: Type.ARRAY, items: { type: Type.STRING } },
+              detection: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['summary', 'actions'],
+          },
+        },
+      });
+      const parsed = safeParseJson<Record<string, unknown>>(response.text ?? '{}', 'CVE solution response');
+      if (!Array.isArray(parsed.actions) || parsed.actions.length === 0) {
+        return res.status(502).json({ error: 'The AI returned no steps.' });
+      }
+      return res.json(parsed);
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      return res.status(status).json({ error: message });
+    }
+  });
+
   // 3. Server-side Gemini Distillation (Digest-First: prioritizes chapter-synthesized Point, Core Ideas, Details, Actions, Watch Outs)
   app.post('/api/distill', async (req: Request, res: Response) => {
     try {

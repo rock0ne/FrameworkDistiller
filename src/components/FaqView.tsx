@@ -24,6 +24,10 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
     a: 'Yes on Android. While reading aloud, a notification stays up with Back, Play/Pause and Forward controls that also work from the lock screen, your car, or a headset. If Android still stops reading after a few minutes with the screen off, open the app info in Android Settings and set Battery use to Unrestricted.',
   },
   {
+    q: 'What does the Solution button on a CVE do?',
+    a: 'It appears on feed items that name a CVE. The app gathers the official facts: CISA\'s KEV entry and required action, and NVD\'s record with affected and fixed versions, the weakness, the score and patch or advisory links. With an AI key (and the TL;DR setting on AI), the AI writes the steps, fixed versions, workarounds and how to spot exploitation from those facts only. Offline or without a key, the note is built from the facts on this device. Links always come from NVD and CISA, never from the AI. Solutions are saved under Feeds > Saved solutions, can be searched, and sync to your private repo with the rest of the library. Check the vendor advisory before acting on AI-written steps.',
+  },
+  {
     q: 'How does cloud sync work?',
     a: 'Settings > Cloud sync connects this device to your own private GitHub repo with a fine-grained token (that repo only, Contents: Read and write) and a passphrase. Books (their full text), reading place, notes, flashcards, quiz progress and feed settings sync, so a book added on Windows can be read and heard in full on the phone. Everything is encrypted with your passphrase before upload; GitHub sees only scrambled files. Sync runs at start, about 20 seconds after a change and every 15 minutes. If the same item changed on both devices, the newer change is kept and the other is listed in Settings. Original PDFs are not uploaded: keep them in OneDrive and open them there when you need the page layout or pictures.',
   },

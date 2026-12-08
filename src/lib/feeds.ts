@@ -639,7 +639,7 @@ export async function fetchFeedNative(
   }
 }
 
-async function fetchFeedText(url: string, accept?: string): Promise<string> {
+export async function fetchFeedText(url: string, accept?: string): Promise<string> {
   if (Capacitor.isNativePlatform()) {
     return fetchFeedNative(url, CapacitorHttp as unknown as NativeHttp, accept ? { accept } : {});
   }

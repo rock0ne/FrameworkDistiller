@@ -1,7 +1,7 @@
 {
   "name": "framework-distiller-desktop",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Windows packaging for Framework Distiller",
   "devDependencies": {
     "electron": "^39.0.0",

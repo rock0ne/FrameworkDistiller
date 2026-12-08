@@ -11,9 +11,12 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { buildFeedTldr } from '../lib/feedTldr';
+import { buildCveSolution, cveIdOf, solutionText, type CveSolution } from '../lib/cveSolution';
+import { CveSolutionCard } from './CveSolutionCard';
 import { loadAppSettings, saveAppSettings } from '../lib/appSettings';
 import type { FeedTldrMode } from '../lib/appSettings';
 import {
@@ -351,7 +354,25 @@ function openLink(url: string) {
   else window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline: boolean }) {
+export function FeedsView({
+  feeds,
+  isOnline,
+  solutions = [],
+  onSaveSolution,
+  onDeleteSolution,
+}: {
+  feeds: SecurityFeeds;
+  isOnline: boolean;
+  /** Saved CVE solutions (1.1.1); stored with the library, so they sync. */
+  solutions?: CveSolution[];
+  onSaveSolution?: (s: CveSolution) => void;
+  onDeleteSolution?: (id: string) => void;
+}) {
+  const [solBusy, setSolBusy] = useState<Record<string, boolean>>({});
+  const [solOpen, setSolOpen] = useState<Record<string, boolean>>({});
+  const [showSaved, setShowSaved] = useState(false);
+  const [savedQuery, setSavedQuery] = useState('');
+  const solutionByCve = useMemo(() => new Map(solutions.map((s) => [s.cveId, s])), [solutions]);
   const [url, setUrl] = useState('');
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -368,6 +389,20 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
   const setTldrMode = (mode: FeedTldrMode) => {
     setTldrModeState(mode);
     saveAppSettings({ ...loadAppSettings(), feedTldrMode: mode });
+  };
+
+  const makeSolution = async (item: FeedItem) => {
+    setSolBusy((b) => ({ ...b, [item.id]: true }));
+    try {
+      const s = await buildCveSolution(item, { online: isOnline, useAi: loadAppSettings().feedTldrMode === 'ai' });
+      onSaveSolution?.(s);
+      setSolOpen((o) => ({ ...o, [item.id]: true }));
+      feeds.markRead(item.id);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSolBusy((b) => ({ ...b, [item.id]: false }));
+    }
   };
 
   const makeTldr = async (item: FeedItem) => {
@@ -749,6 +784,38 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
             <span className="ml-auto font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">{visible.length} shown</span>
           </div>
 
+          {solutions.length > 0 && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 p-3 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowSaved((v) => !v)}
+                className="text-sm font-semibold text-emerald-800 dark:text-emerald-300"
+              >
+                {showSaved ? '▾' : '▸'} Saved solutions ({solutions.length})
+              </button>
+              {showSaved && (
+                <>
+                  <input
+                    value={savedQuery}
+                    onChange={(e) => setSavedQuery(e.target.value)}
+                    placeholder="Search saved solutions (CVE, product, step)…"
+                    className="w-full rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C1016] px-2.5 py-1.5 text-sm"
+                  />
+                  {solutions
+                    .filter((s) => !savedQuery.trim() || solutionText(s).toLowerCase().includes(savedQuery.trim().toLowerCase()))
+                    .map((s) => (
+                      <details key={s.id} className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2">
+                        <summary className="cursor-pointer text-sm font-medium text-slate-800 dark:text-slate-100">{s.title}</summary>
+                        <div className="pt-2">
+                          <CveSolutionCard solution={s} onOpenLink={openLink} onDelete={() => onDeleteSolution?.(s.id)} />
+                        </div>
+                      </details>
+                    ))}
+                </>
+              )}
+            </div>
+          )}
+
           {visible.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">
               {feeds.refreshing ? 'Loading feeds…' : query.trim() || category !== 'all' ? 'No matching items.' : 'No items to show yet.'}
@@ -800,6 +867,13 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
                         {item.tldr.note && <div data-no-speak className="text-[11px] text-slate-500 dark:text-slate-400">{item.tldr.note}</div>}
                       </div>
                     )}
+                    {cveIdOf(item) && solutionByCve.get(cveIdOf(item)!) && solOpen[item.id] && (
+                      <CveSolutionCard
+                        solution={solutionByCve.get(cveIdOf(item)!)!}
+                        onOpenLink={openLink}
+                        onDelete={() => onDeleteSolution?.(cveIdOf(item)!)}
+                      />
+                    )}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <ListenButton
                         text={() => {
@@ -816,6 +890,28 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
                         {tldrBusy[item.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                         {tldrBusy[item.id] ? 'Making TL;DR…' : item.tldr ? 'Redo TL;DR' : 'TL;DR'}
                       </button>
+                      {cveIdOf(item) && onSaveSolution && (
+                        solutionByCve.has(cveIdOf(item)!) && !solOpen[item.id] ? (
+                          <button
+                            type="button"
+                            onClick={() => setSolOpen((o) => ({ ...o, [item.id]: true }))}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 dark:border-emerald-800 px-2.5 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-300 hover:border-emerald-500"
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            Show solution
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void makeSolution(item)}
+                            disabled={!!solBusy[item.id]}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-emerald-500 disabled:opacity-60"
+                          >
+                            {solBusy[item.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+                            {solBusy[item.id] ? 'Finding the fix…' : solutionByCve.has(cveIdOf(item)!) ? 'Redo solution' : 'Solution'}
+                          </button>
+                        )
+                      )}
                       {item.tldr && (
                         <button
                           type="button"

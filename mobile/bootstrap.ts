@@ -263,7 +263,7 @@ window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise
   // Read-aloud asks /api/tts for a Gemini studio voice and falls back to the on-device voice
   // when there is no Gemini key, so a missing key there is not worth interrupting the reader.
   // A feed TL;DR falls back to an on-device summary, so it does not interrupt either.
-  const quietKeyErrors = url.pathname === '/api/tts' || url.pathname === '/api/feed/tldr';
+  const quietKeyErrors = url.pathname === '/api/tts' || url.pathname === '/api/feed/tldr' || url.pathname === '/api/cve/solution';
   if (
     !quietKeyErrors &&
     ct.includes('json') &&

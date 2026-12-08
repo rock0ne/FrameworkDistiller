@@ -23,6 +23,7 @@ const LIST_COLS = [
   'notifications',
   'dailyStudyLogs',
   'feynmanLogs',
+  'cveSolutions',
 ] as const;
 type ListCol = (typeof LIST_COLS)[number];
 

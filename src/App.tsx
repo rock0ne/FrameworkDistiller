@@ -71,6 +71,7 @@ import { SelectionListen } from './components/ListenButton';
 import { fetchFeed, loadFeedSettings } from './lib/feeds';
 import { phonePlayback } from './lib/phonePlayback';
 import { useCloudSync } from './hooks/useCloudSync';
+import type { CveSolution } from './lib/cveSolution';
 import {
   DESKTOP_ALERT_INTERVAL_MS,
   deliverDesktopAlertTap,
@@ -120,6 +121,7 @@ export default function App() {
   });
   const [dailyStudyLogs, setDailyStudyLogs] = useState<DailyStudyLog[]>([]);
   const [feynmanLogs, setFeynmanLogs] = useState<FeynmanRecord[]>([]);
+  const [cveSolutions, setCveSolutions] = useState<CveSolution[]>([]);
   const [diagnostic, setDiagnostic] = useState<DiagnosticState | null>(null);
 
   // Notification delivery state
@@ -295,6 +297,7 @@ export default function App() {
       );
       setDailyStudyLogs(snap.dailyStudyLogs ?? seed.dailyStudyLogs ?? []);
       setFeynmanLogs(snap.feynmanLogs ?? []);
+      setCveSolutions(snap.cveSolutions ?? []);
       setDiagnostic(snap.diagnostic ?? null);
       setActiveDocId(mergedDocuments[0]?.id ?? '');
       setHydrated(true);
@@ -321,13 +324,14 @@ export default function App() {
     if (snap.dailyGoal) setDailyGoal(snap.dailyGoal);
     setDailyStudyLogs(snap.dailyStudyLogs ?? []);
     setFeynmanLogs(snap.feynmanLogs ?? []);
+    setCveSolutions(snap.cveSolutions ?? []);
     setDiagnostic(snap.diagnostic ?? null);
   }, []);
   // A new object whenever any part of the library changes.
   const libraryVersion = useMemo(
     () => ({}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [documents, nodes, edges, flashcards, quizzes, mistakes, selfRegLogs, distractionChains, parkingLot, alertRules, notifications, dailyGoal, dailyStudyLogs, feynmanLogs, diagnostic],
+    [documents, nodes, edges, flashcards, quizzes, mistakes, selfRegLogs, distractionChains, parkingLot, alertRules, notifications, dailyGoal, dailyStudyLogs, feynmanLogs, cveSolutions, diagnostic],
   );
   useCloudSync({
     hydrated,
@@ -356,6 +360,7 @@ export default function App() {
       dailyGoal,
       dailyStudyLogs,
       feynmanLogs,
+      cveSolutions,
       diagnostic,
     };
     snapshotRef.current = snapshot;
@@ -379,6 +384,7 @@ export default function App() {
     dailyGoal,
     dailyStudyLogs,
     feynmanLogs,
+    cveSolutions,
     diagnostic,
   ]);
 
@@ -1182,7 +1188,13 @@ export default function App() {
               Loading offline workspace...
             </div>
           ) : view === 'feeds' ? (
-            <FeedsView feeds={securityFeeds} isOnline={isOnline} />
+            <FeedsView
+            feeds={securityFeeds}
+            isOnline={isOnline}
+            solutions={cveSolutions}
+            onSaveSolution={(s) => setCveSolutions((prev) => [s, ...prev.filter((x) => x.id !== s.id)])}
+            onDeleteSolution={(id) => setCveSolutions((prev) => prev.filter((x) => x.id !== id))}
+          />
           ) : view === 'settings' ? (
             <SettingsView
               pins={pins}

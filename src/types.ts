@@ -706,5 +706,7 @@ export interface AppDatabaseSnapshot {
   dailyGoal?: DailyGoalConfig;
   dailyStudyLogs?: DailyStudyLog[];
   feynmanLogs?: FeynmanRecord[];
+  /** Saved CVE solutions, one per CVE (1.1.1). */
+  cveSolutions?: import('./lib/cveSolution').CveSolution[];
   diagnostic: DiagnosticState | null;
 }
