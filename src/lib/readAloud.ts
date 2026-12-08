@@ -9,14 +9,17 @@ import {
   speakWithBrowserVoice,
 } from './readerEngine';
 import { chunksForListening, claimSpeech, registerSpeechPlayer } from './speechChunks';
+import { phonePlayback } from './phonePlayback';
 
 export { chunkForSpeech } from './speechChunks';
 
 type Listener = (activeId: string | null, error: string | null) => void;
+export type ReadAloudSpeaker = (chunk: string, signal: AbortSignal) => Promise<void>;
 
 let activeId: string | null = null;
 let controller: AbortController | null = null;
 let lastError: string | null = null;
+let testSpeaker: ReadAloudSpeaker | null = null;
 const listeners = new Set<Listener>();
 
 function emit() {
@@ -29,25 +32,74 @@ export function subscribeReadAloud(l: Listener): () => void {
   return () => listeners.delete(l);
 }
 
-export function stopReadAloud(): void {
+/** Test hook: replaces audio synthesis so tests can drive pause, resume and skip deterministically. */
+export function setReadAloudSpeakerForTest(speaker: ReadAloudSpeaker | null): void {
+  testSpeaker = speaker;
+}
+
+// 1.0.6: where a paused Listen picks up again, for the lock screen, car and headset buttons.
+let paused: { id: string; text: string; part: number; total: number } | null = null;
+let position: { id: string; text: string; part: number; total: number } | null = null;
+
+function abortCurrent(): void {
   controller?.abort();
   controller = null;
   activeId = null;
+}
+
+export function stopReadAloud(): void {
+  const wasActive = Boolean(controller) || Boolean(paused);
+  abortCurrent();
+  paused = null;
+  position = null;
   emit();
+  if (wasActive) phonePlayback().report('listen', 'stopped', '');
+}
+
+/** Pauses a Listen so Play resumes it at the same part (media buttons). */
+export function pauseReadAloud(): void {
+  if (!controller || !position) return;
+  paused = { ...position };
+  abortCurrent();
+  emit();
+  phonePlayback().report('listen', 'paused', listenTitle(paused.text), `Part ${paused.part + 1} of ${paused.total}`);
+}
+
+/** Resumes a paused Listen, or moves `delta` parts back or forward from where it is. */
+export function resumeReadAloud(delta = 0): void {
+  if (delta === 0 && controller && !paused) return;
+  const at = paused ?? position;
+  if (!at) return;
+  void readAloud(at.id, at.text, Math.max(0, at.part + delta));
 }
 
 registerSpeechPlayer('listen', () => {
-  if (controller) stopReadAloud();
+  if (controller || paused) stopReadAloud();
 });
 
-/** Starts reading `text`; calling again with the same id stops it (toggle). */
-export async function readAloud(id: string, text: string): Promise<void> {
-  if (activeId === id) {
+phonePlayback().register('listen', {
+  play: () => resumeReadAloud(0),
+  pause: () => pauseReadAloud(),
+  next: () => resumeReadAloud(1),
+  previous: () => resumeReadAloud(-1),
+});
+
+/** What the lock screen shows for a Listen: the start of the text. */
+export function listenTitle(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return t.length > 60 ? `${t.slice(0, 57).trimEnd()}…` : t;
+}
+
+/**
+ * Starts reading `text`; calling again with the same id stops it (toggle). `fromPart` starts
+ * part-way through, for resuming and skipping from the media buttons.
+ */
+export async function readAloud(id: string, text: string, fromPart?: number): Promise<void> {
+  if (activeId === id && fromPart === undefined) {
     stopReadAloud();
     return;
   }
-  stopReadAloud();
-  claimSpeech('listen');
+  const start = Math.max(0, fromPart ?? 0);
   const prefs = loadReaderPreferences();
   const speakable = (raw: string) =>
     applyPronunciationHints(raw, {
@@ -56,7 +108,14 @@ export async function readAloud(id: string, text: string): Promise<void> {
       list: prefs.pronunciationList,
     });
   const chunks = chunksForListening(text).map(speakable);
-  if (!chunks.length) return;
+  if (!chunks.length || start >= chunks.length) {
+    stopReadAloud();
+    return;
+  }
+
+  abortCurrent();
+  paused = null;
+  claimSpeech('listen');
 
   const ctrl = new AbortController();
   controller = ctrl;
@@ -69,7 +128,13 @@ export async function readAloud(id: string, text: string): Promise<void> {
   let useStudio = prefs.engine === 'studio' && (voice.startsWith('kokoro:') || online);
 
   try {
-    for (let i = 0; i < chunks.length && !ctrl.signal.aborted; i++) {
+    for (let i = start; i < chunks.length && !ctrl.signal.aborted; i++) {
+      position = { id, text, part: i, total: chunks.length };
+      phonePlayback().report('listen', 'playing', listenTitle(text), `Part ${i + 1} of ${chunks.length}`);
+      if (testSpeaker) {
+        await testSpeaker(chunks[i], ctrl.signal);
+        continue;
+      }
       if (useStudio) {
         // Ask for THIS chunk first, then the next one, so the chunk you are waiting for is
         // never queued behind later ones (1.0.4: Listen took too long to start).
@@ -96,9 +161,12 @@ export async function readAloud(id: string, text: string): Promise<void> {
     }
   } finally {
     if (controller === ctrl) {
+      // Finished (or failed) by itself, not paused or replaced: the screen-off service can end.
       controller = null;
       activeId = null;
+      position = null;
       emit();
+      phonePlayback().report('listen', 'stopped', '');
     }
   }
 }

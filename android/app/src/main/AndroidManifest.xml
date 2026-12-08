@@ -24,6 +24,12 @@
 
         </activity>
 
+        <!-- Keeps read-aloud going with the screen off; lock-screen, car and headset controls (1.0.6). -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -43,4 +49,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Study reminders and new security feed items -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Reading aloud with the screen off (1.0.6) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 </manifest>

@@ -63,6 +63,7 @@ import {
 import type { BrowserVoiceInfo, ReaderBlock, ReaderPage } from '../lib/readerEngine';
 import { safeFetchJson } from '../lib/api';
 import { chunkForSpeech, claimSpeech, registerSpeechPlayer } from '../lib/speechChunks';
+import { phonePlayback } from '../lib/phonePlayback';
 import { ReaderInkPad } from './ReaderInkPad';
 
 type ReaderPanel = 'toc' | 'flags' | 'notes' | 'ai' | 'appearance' | null;
@@ -404,6 +405,7 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
       }
       if (posSaveTimerRef.current) clearTimeout(posSaveTimerRef.current);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      phonePlayback().report('reader', 'stopped', '');
     };
   }, []);
 
@@ -814,6 +816,37 @@ export const DocumentReaderView: React.FC<DocumentReaderViewProps> = ({
     },
     [currentSentence, index.sentences, jumpToSentence]
   );
+
+  // 1.0.6: screen-off listening and lock-screen, notification, car and headset controls.
+  const mediaHandlersRef = useRef({ play: () => {}, pause: () => {}, next: () => {}, previous: () => {} });
+  mediaHandlersRef.current = {
+    play: () => {
+      if (status !== 'playing' && status !== 'buffering') togglePlay();
+    },
+    pause: () => stopPlayback('paused'),
+    next: () => stepSentence(1),
+    previous: () => stepSentence(-1),
+  };
+
+  useEffect(
+    () =>
+      phonePlayback().register('reader', {
+        play: () => mediaHandlersRef.current.play(),
+        pause: () => mediaHandlersRef.current.pause(),
+        next: () => mediaHandlersRef.current.next(),
+        previous: () => mediaHandlersRef.current.previous(),
+      }),
+    []
+  );
+
+  const currentSectionTitle = currentSentence?.sectionTitle ?? '';
+  useEffect(() => {
+    if (status === 'playing' || status === 'buffering') {
+      phonePlayback().report('reader', 'playing', doc.title, currentSectionTitle);
+    } else if (status === 'paused' || status === 'ended' || status === 'error') {
+      phonePlayback().report('reader', 'paused', doc.title, currentSectionTitle);
+    }
+  }, [status, doc.title, currentSectionTitle]);
 
   const replaySentence = useCallback(() => {
     if (!currentSentence) return;

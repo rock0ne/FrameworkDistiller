@@ -20,6 +20,10 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
     a: 'The offline voice has to load into memory before it can speak, which takes longest the first time after the app opens. After that, Listen starts with a short first sentence and prepares the next part while the current one plays. Turn on Settings > Read aloud > "Prepare the offline voice when the app opens" to load it in the background at start.',
   },
   {
+    q: 'Does it keep reading with the screen off?',
+    a: 'Yes on Android. While reading aloud, a notification stays up with Back, Play/Pause and Forward controls that also work from the lock screen, your car, or a headset. If Android still stops reading after a few minutes with the screen off, open the app info in Android Settings and set Battery use to Unrestricted.',
+  },
+  {
     q: 'What does "not confirmed" mean in a digest?',
     a: 'The app checks each digest point against the pages it cites. A point marked "not confirmed" could not be matched to its page: check that page before relying on it.',
   },
