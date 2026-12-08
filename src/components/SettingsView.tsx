@@ -248,8 +248,9 @@ export function SettingsView({ pins, onPinsChange, documents, darkMode, onDarkMo
           </select>
         </label>
         <p className={hint}>
-          On Android, checks CISA KEV and NVD every 30 minutes even when the app is closed (up to 5 alerts per check,
-          exploited first). Turning alerts on marks current items as seen so old ones never fire.
+          Checks CISA KEV and NVD every 30 minutes (up to 5 alerts per check, exploited first). On Android this runs
+          even when the app is closed; on Windows it runs while the app is open or in the system tray. Turning alerts
+          on marks current items as seen so old ones never fire.
         </p>
         <label className="flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           TL;DR written by

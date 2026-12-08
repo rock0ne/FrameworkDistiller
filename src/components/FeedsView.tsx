@@ -39,6 +39,12 @@ import {
   subscribeSecurityAlertTap,
   syncNativeSecurityAlerts,
 } from '../lib/feeds';
+import {
+  configureDesktopAlerts,
+  consumeDesktopAlertTap,
+  isDesktopApp,
+  subscribeDesktopAlertTap,
+} from '../lib/desktopAlerts';
 import type {
   FeedCategory,
   FeedItem,
@@ -169,7 +175,15 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     void consumePendingSecurityAlert().then((pending) => {
       if (pending) handleTap(pending);
     });
-    return subscribeSecurityAlertTap(handleTap);
+    // Windows (1.0.8): an alert clicked while Feeds was closed, and clicks from now on.
+    const desktopPending = consumeDesktopAlertTap();
+    if (desktopPending) handleTap(desktopPending);
+    const offDesktop = subscribeDesktopAlertTap(handleTap);
+    const offAndroid = subscribeSecurityAlertTap(handleTap);
+    return () => {
+      offDesktop();
+      offAndroid();
+    };
   }, [runRefresh]);
 
   const applySettings = useCallback(
@@ -196,6 +210,7 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
           .map((i) => alertKeyOf(i));
         if (nextSettings.securityAlertMode !== 'off') void requestNotifyPermission();
         void syncNativeSecurityAlerts(nextSettings.securityAlertMode, seenIds);
+        if (isDesktopApp()) configureDesktopAlerts(nextSettings.securityAlertMode, seenIds);
       }
 
       if (refreshIfAdded && navigator.onLine) {

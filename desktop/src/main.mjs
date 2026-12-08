@@ -2,7 +2,7 @@
 // Runs the app's own Express server (server.mjs, bundled from server.ts) inside this
 // process, bound to 127.0.0.1 on a fixed port so the browser storage origin stays the
 // same between launches (the library lives in IndexedDB/localStorage for that origin).
-import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -19,6 +19,10 @@ if (!app.requestSingleInstanceLock()) {
 
 let mainWindow = null;
 let keyWindow = null;
+let tray = null;
+// 1.0.8: closing the window hides it to the tray; only Quit (tray, File menu) ends the app.
+let quitting = false;
+let trayHintShown = false;
 
 // ---------- settings (Gemini key stored encrypted with Windows DPAPI via safeStorage) ----------
 const configPath = () => path.join(app.getPath('userData'), 'config.json');
@@ -216,7 +220,23 @@ function createMainWindow() {
       preload: path.join(__dirname, 'app-preload.cjs'),
       contextIsolation: true,
       sandbox: true,
+      // Keep reading aloud and alert checks at full speed while minimised or in the tray.
+      backgroundThrottling: false,
     },
+  });
+
+  mainWindow.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    mainWindow.hide();
+    if (!trayHintShown && Notification.isSupported()) {
+      trayHintShown = true;
+      new Notification({
+        title: 'Framework Distiller is still running',
+        body: 'Reading aloud and security alerts carry on. Use the tray icon to open it again or to quit.',
+        silent: true,
+      }).show();
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -239,6 +259,38 @@ function createMainWindow() {
   mainWindow.loadURL(`${ORIGIN}/`);
 }
 
+function showMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function quitApp() {
+  quitting = true;
+  app.quit();
+}
+
+// The page pauses or resumes whichever player is reading (Listen or the reader).
+function togglePlayback() {
+  mainWindow?.webContents.send('media:toggle');
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.setToolTip('Framework Distiller');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Framework Distiller', click: () => showMainWindow() },
+      { label: 'Play / pause reading', click: () => togglePlayback() },
+      { type: 'separator' },
+      { label: 'Quit', click: () => quitApp() },
+    ])
+  );
+  tray.on('click', () => showMainWindow());
+}
+
 function buildMenu() {
   const template = [
     {
@@ -248,7 +300,7 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Open data folder', click: () => shell.openPath(app.getPath('userData')) },
         { type: 'separator' },
-        { role: 'quit' },
+        { label: 'Quit', accelerator: 'Ctrl+Q', click: () => quitApp() },
       ],
     },
     { role: 'editMenu' },
@@ -302,11 +354,11 @@ ipcMain.handle('key:skip', () => {
   keyWindow?.close();
 });
 
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
+ipcMain.handle('app:show', () => showMainWindow());
+
+app.on('second-instance', () => showMainWindow());
+app.on('before-quit', () => {
+  quitting = true;
 });
 
 // Windows shows app notifications (study alerts, new feed items) only for a known app id.
@@ -317,12 +369,14 @@ app.whenReady().then(async () => {
   const ok = await startServer();
   if (!ok) return;
   createMainWindow();
+  createTray();
   const cfg = readConfig();
   if (!anyKeySaved() && !cfg.keyPromptSeen) {
     mainWindow.once('ready-to-show', () => openKeyWindow());
   }
 });
 
+// The main window only really closes when quitting; the tray keeps the app alive otherwise.
 app.on('window-all-closed', () => {
-  app.quit();
+  if (quitting) app.quit();
 });

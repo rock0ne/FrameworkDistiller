@@ -68,7 +68,15 @@ import {
 import type { OsNotifyPermission } from './lib/osNotify';
 import { FeedsView, useSecurityFeeds } from './components/FeedsView';
 import { SelectionListen } from './components/ListenButton';
-import { loadFeedSettings } from './lib/feeds';
+import { fetchFeed, loadFeedSettings } from './lib/feeds';
+import { phonePlayback } from './lib/phonePlayback';
+import {
+  DESKTOP_ALERT_INTERVAL_MS,
+  deliverDesktopAlertTap,
+  isDesktopApp,
+  runDesktopAlertCheck,
+  tapOf,
+} from './lib/desktopAlerts';
 import { SettingsView } from './components/SettingsView';
 import { FaqView } from './components/FaqView';
 import { PAGE_META, pageMeta } from './components/navMeta';
@@ -522,6 +530,42 @@ export default function App() {
     const open = () => setView('feeds');
     window.addEventListener('fd:open-feed-item', open);
     return () => window.removeEventListener('fd:open-feed-item', open);
+  }, []);
+
+  // 1.0.8: "Play / pause reading" in the Windows tray menu.
+  useEffect(() => {
+    const api = (window as unknown as { distillerApp?: { onTogglePlayback?: (fn: () => void) => () => void } }).distillerApp;
+    return api?.onTogglePlayback?.(() => phonePlayback().toggle());
+  }, []);
+
+  // 1.0.8: background security alerts on Windows, while the app is open or in the tray.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const check = () =>
+      void runDesktopAlertCheck({
+        mode: () => loadFeedSettings().securityAlertMode,
+        online: () => navigator.onLine,
+        fetchFeed,
+        storage: localStorage,
+        notify: (item) => {
+          if (!('Notification' in window) || Notification.permission === 'denied') return;
+          const n = new Notification(item.exploited ? 'Exploited vulnerability (CISA KEV)' : 'Critical vulnerability', {
+            body: item.title,
+            icon: '/pwa-192x192.png',
+            tag: `fd-sec-${item.id}`,
+          });
+          n.onclick = () => {
+            (window as unknown as { distillerApp?: { showWindow?: () => void } }).distillerApp?.showWindow?.();
+            deliverDesktopAlertTap(tapOf(item));
+          };
+        },
+      }).catch(() => undefined);
+    const first = window.setTimeout(check, 60_000);
+    const every = window.setInterval(check, DESKTOP_ALERT_INTERVAL_MS);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(every);
+    };
   }, []);
 
   const handleExecuteNotificationAction = useCallback((notif: AppNotification) => {

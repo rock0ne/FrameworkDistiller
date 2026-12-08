@@ -4,7 +4,8 @@
 // not freeze the app when the screen locks. The lock screen, notification, car and headset
 // buttons come back as "media" events and go to whichever player last reported.
 //
-// Off Android (Windows, the browser) everything here does nothing.
+// Off Android (Windows, the browser) the same reports go to the Media Session API (1.0.8), so
+// keyboard media keys, headsets and the Windows media overlay control reading too.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export type MediaAction = 'play' | 'pause' | 'next' | 'previous';
@@ -28,6 +29,8 @@ export interface PhonePlayback {
   report(owner: string, state: PlaybackState, title: string, detail?: string): void;
   /** Registers a player's handlers for the media buttons; returns an unregister function. */
   register(owner: string, handlers: MediaHandlers): () => void;
+  /** Pauses the active player if it is playing, otherwise resumes it (Windows tray, 1.0.8). */
+  toggle(): void;
   /** Test hook. */
   owner(): string | null;
 }
@@ -80,6 +83,10 @@ export function createPhonePlayback(
         if (handlers.get(owner) === h) handlers.delete(owner);
       };
     },
+    toggle() {
+      if (!current) return;
+      handlers.get(current)?.[last?.state === 'playing' ? 'pause' : 'play']();
+    },
     owner: () => current,
   };
 }
@@ -98,16 +105,65 @@ function wrapShared(inner: PhonePlayback): PhonePlayback {
         off();
       };
     },
+    toggle: () => inner.toggle(),
     owner: () => inner.owner(),
   };
 }
 
-/** The app-wide instance: native on Android, inert elsewhere. */
+/** The part of the browser Media Session API used here, so the bridge can be tested. */
+export interface MediaSessionLike {
+  metadata: unknown;
+  playbackState: 'none' | 'paused' | 'playing';
+  setActionHandler(action: string, handler: (() => void) | null): void;
+}
+
+/**
+ * Windows (1.0.8): the same media buttons through the Media Session API. Keyboard media keys,
+ * headset buttons and the Windows media overlay send play, pause, next and previous track to
+ * whichever player last reported, as the Android notification does.
+ */
+export function createMediaSessionBridge(
+  session: MediaSessionLike,
+  makeMetadata: (o: { title: string; artist: string; album: string }) => unknown,
+): PlaybackBridge {
+  return {
+    async update({ state, title, detail }) {
+      session.playbackState = state === 'playing' ? 'playing' : state === 'paused' ? 'paused' : 'none';
+      session.metadata = state === 'stopped' ? null : makeMetadata({ title, artist: detail, album: 'Framework Distiller' });
+    },
+    async takeAudioFocus() {
+      return undefined;
+    },
+    addListener(_event, fn) {
+      const pairs: Array<[string, MediaAction]> = [
+        ['play', 'play'],
+        ['pause', 'pause'],
+        ['nexttrack', 'next'],
+        ['previoustrack', 'previous'],
+      ];
+      for (const [web, action] of pairs) {
+        try {
+          session.setActionHandler(web, () => fn({ action }));
+        } catch {
+          // An action this browser does not support.
+        }
+      }
+      return undefined;
+    },
+  };
+}
+
+function webBridge(): PlaybackBridge | null {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return null;
+  return createMediaSessionBridge(navigator.mediaSession as unknown as MediaSessionLike, (o) => new MediaMetadata(o));
+}
+
+/** The app-wide instance: native on Android, the Media Session API on Windows and in browsers. */
 export function phonePlayback(): PhonePlayback {
   if (!shared) {
     shared = wrapShared(
       createPhonePlayback(
-        Capacitor.getPlatform() === 'android' ? registerPlugin<PlaybackBridge>('Playback') : null,
+        Capacitor.getPlatform() === 'android' ? registerPlugin<PlaybackBridge>('Playback') : webBridge(),
         sharedHandlers,
       ),
     );

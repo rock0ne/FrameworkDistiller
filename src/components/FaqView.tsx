@@ -24,6 +24,10 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
     a: 'Yes on Android. While reading aloud, a notification stays up with Back, Play/Pause and Forward controls that also work from the lock screen, your car, or a headset. If Android still stops reading after a few minutes with the screen off, open the app info in Android Settings and set Battery use to Unrestricted.',
   },
   {
+    q: 'On Windows, what happens when I close the window?',
+    a: 'The app keeps running in the system tray, so reading aloud and security alerts carry on. Click the tray icon to open it again; right-click it for Play / pause reading or Quit. File > Quit (Ctrl+Q) also closes it fully. Keyboard media keys, headset buttons and the Windows media controls pause, resume and skip reading.',
+  },
+  {
     q: 'What does "not confirmed" mean in a digest?',
     a: 'The app checks each digest point against the pages it cites. A point marked "not confirmed" could not be matched to its page: check that page before relying on it.',
   },
@@ -37,7 +41,7 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
   },
   {
     q: 'How do background security alerts work, and what about battery?',
-    a: 'On Android, Settings > Security feeds > Background security alerts checks only CISA KEV (and recent NVD critical CVEs if you pick KEV + critical) about every 30 minutes when the phone has a connection, even with the app closed. Turning alerts on marks current items as seen so old ones never fire, and at most 5 alerts are posted per check with exploited items first. The check uses Android WorkManager and very little battery, though aggressive battery savers can delay checks — set Battery use to Unrestricted in Android Settings if alerts arrive late.',
+    a: 'On Windows the same check runs while the app is open or in the system tray, and alerts show as Windows notifications. On Android, Settings > Security feeds > Background security alerts checks only CISA KEV (and recent NVD critical CVEs if you pick KEV + critical) about every 30 minutes when the phone has a connection, even with the app closed. Turning alerts on marks current items as seen so old ones never fire, and at most 5 alerts are posted per check with exploited items first. The check uses Android WorkManager and very little battery, though aggressive battery savers can delay checks — set Battery use to Unrestricted in Android Settings if alerts arrive late.',
   },
   {
     q: 'Can I make quiz questions without a key or a connection?',
