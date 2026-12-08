@@ -10,6 +10,8 @@ import { MAX_PINS, movePin, pin, unpin } from '../lib/navPins';
 import type { PinId } from '../lib/navPins';
 import { PAGE_META, pageMeta } from './navMeta';
 import type { SecurityFeeds } from './FeedsView';
+import { SECURITY_PACK_SOURCES } from '../lib/feeds';
+import type { SecurityAlertMode } from '../lib/feeds';
 
 export interface PinnableDoc {
   id: string;
@@ -214,6 +216,41 @@ export function SettingsView({ pins, onPinsChange, documents, darkMode, onDarkMo
 
       <section className={card}>
         <h2 className={h2}>Security feeds</h2>
+        <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={feeds.settings.securityPackEnabled}
+            onChange={(e) => feeds.setSecurityPackEnabled(e.target.checked)}
+          />
+          <span>
+            Security pack ({SECURITY_PACK_SOURCES.length} built-in InfoSec sources)
+            <span className={`block ${hint}`}>
+              Includes CISA KEV (exploited), NVD critical &amp; high CVEs, vendor advisories, threat research and security
+              news. Individual sources can be switched on or off on the Feeds page.
+            </span>
+          </span>
+        </label>
+        <label className="flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+          Background security alerts
+          <select
+            className={select}
+            value={feeds.settings.securityAlertMode}
+            onChange={(e) => {
+              const v = e.target.value;
+              const mode: SecurityAlertMode = v === 'kev' || v === 'kev_critical' ? v : 'off';
+              feeds.setSecurityAlertMode(mode);
+            }}
+          >
+            <option value="off">Off</option>
+            <option value="kev">KEV only (actively exploited)</option>
+            <option value="kev_critical">KEV + critical CVEs</option>
+          </select>
+        </label>
+        <p className={hint}>
+          On Android, checks CISA KEV and NVD every 30 minutes even when the app is closed (up to 5 alerts per check,
+          exploited first). Turning alerts on marks current items as seen so old ones never fire.
+        </p>
         <label className="flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           TL;DR written by
           <select

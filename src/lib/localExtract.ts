@@ -10,6 +10,7 @@ import type {
   StudyLens,
 } from '../types';
 import { computeSha256Hex } from './db';
+import { buildOfflineQuiz } from './offlineQuiz';
 import {
   EXPLANATORY_VERB_REGEX,
   isHeadingOrTitleFragment,
@@ -66,7 +67,7 @@ function trimAtCleanBoundary(text: string, maxLen: number): string {
   return (lastSpace > 40 ? slice.slice(0, lastSpace) : slice).replace(/[,;:\-]+$/, '').trim() + '…';
 }
 
-function splitRealSentences(content: string): string[] {
+export function splitRealSentences(content: string): string[] {
   const cleaned = sanitizeExtractedText(content);
   if (!cleaned) return [];
 
@@ -760,7 +761,8 @@ export async function buildLocalOfflineDistillation(params: {
     qaHistory: [],
   };
 
-  return { document, nodes, edges, flashcards, quizzes: [] };
+  // 1.0.7: books added offline get quiz questions picked from their own text.
+  return { document, nodes, edges, flashcards, quizzes: buildOfflineQuiz(document, { count: 10, now }) };
 }
 
 export function splitIntoSections(rawText: string, docId: string): DocumentSection[] {

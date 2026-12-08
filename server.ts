@@ -767,14 +767,17 @@ async function createServer() {
         maxBytes: 5 * 1024 * 1024,
         headers: {
           'User-Agent': 'FrameworkDistiller/1.0 (RSS reader)',
-          Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+          Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
         },
       });
       if (!fetched.ok) {
         return res.status(502).json({ error: `Feed returned HTTP ${fetched.status}.` });
       }
-      res.setHeader('Content-Type', 'text/xml; charset=utf-8');
-      return res.send(Buffer.from(fetched.body).toString('utf8'));
+      // 1.0.7: CISA KEV and NVD answer in JSON.
+      const bodyText = Buffer.from(fetched.body).toString('utf8');
+      const isJson = bodyText.trimStart().startsWith('{');
+      res.setHeader('Content-Type', isJson ? 'application/json; charset=utf-8' : 'text/xml; charset=utf-8');
+      return res.send(bodyText);
     } catch (err) {
       if (err instanceof OutboundFetchError) {
         const status = err.code === 'bad_url' || err.code === 'blocked_host' ? 400 : err.code === 'too_large' ? 413 : 502;

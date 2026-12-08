@@ -517,6 +517,13 @@ export default function App() {
     setNotificationPermission(await requestNotifyPermission());
   }, []);
 
+  // 1.0.7: tapping a background security alert opens the Feeds page on that item.
+  useEffect(() => {
+    const open = () => setView('feeds');
+    window.addEventListener('fd:open-feed-item', open);
+    return () => window.removeEventListener('fd:open-feed-item', open);
+  }, []);
+
   const handleExecuteNotificationAction = useCallback((notif: AppNotification) => {
     setNotifications((prev) =>
       prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n))

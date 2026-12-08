@@ -1,22 +1,54 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { AlertCircle, ExternalLink, Loader2, Plus, RefreshCw, Rss, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ExternalLink,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Rss,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { buildFeedTldr } from '../lib/feedTldr';
 import { loadAppSettings, saveAppSettings } from '../lib/appSettings';
 import type { FeedTldrMode } from '../lib/appSettings';
 import {
+  FEED_CATEGORIES,
+  SECURITY_PACK_SOURCES,
   SUGGESTED_FEEDS,
+  alertKeyOf,
+  canonicalItemUrl,
+  consumePendingSecurityAlert,
+  effectiveCategory,
+  effectiveSeverity,
+  fetchAllFeeds,
+  filterFeedItems,
   loadFeedItems,
   loadFeedSettings,
   loadFeedSources,
-  normaliseFeedUrl,
-  fetchAllFeeds,
   mergeFeedResults,
+  normaliseFeedUrl,
+  reconcileFeedSources,
   saveFeedItems,
   saveFeedSettings,
   saveFeedSources,
+  subscribeSecurityAlertTap,
+  syncNativeSecurityAlerts,
 } from '../lib/feeds';
-import type { FeedItem, FeedSettings, FeedSource, FeedTldr } from '../lib/feeds';
+import type {
+  FeedCategory,
+  FeedItem,
+  FeedSettings,
+  FeedSeverity,
+  FeedSource,
+  FeedTldr,
+  SecurityAlertMode,
+  SecurityAlertTap,
+} from '../lib/feeds';
 import { ListenButton } from './ListenButton';
 import { requestNotifyPermission } from '../lib/osNotify';
 
@@ -26,9 +58,14 @@ export interface SecurityFeeds {
   settings: FeedSettings;
   refreshing: boolean;
   unread: number;
+  focusedAlert: SecurityAlertTap | null;
+  clearFocusedAlert: () => void;
   refresh: () => Promise<void>;
   addFeed: (url: string, title?: string) => Promise<string | null>;
   removeFeed: (id: string) => void;
+  setSecurityPackEnabled: (enabled: boolean) => void;
+  togglePackSource: (id: string, enabled: boolean) => void;
+  setSecurityAlertMode: (mode: SecurityAlertMode) => void;
   markRead: (id: string, read?: boolean) => void;
   markAllRead: () => void;
   setTldr: (id: string, tldr: FeedTldr | undefined) => void;
@@ -47,26 +84,47 @@ export function tldrLabel(t: FeedTldr): string {
   return `TL;DR · ${by}, ${from}`;
 }
 
+const SEVERITY_BADGE: Record<FeedSeverity, { label: string; cls: string }> = {
+  EXPLOITED: { label: 'EXPLOITED', cls: 'bg-red-600 text-white border-red-700 dark:bg-red-600 dark:text-white' },
+  CRITICAL: { label: 'CRITICAL', cls: 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-800' },
+  HIGH: { label: 'HIGH', cls: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-800' },
+  MEDIUM: { label: 'MEDIUM', cls: 'bg-yellow-50 text-yellow-800 border-yellow-300 dark:bg-yellow-950/50 dark:text-yellow-200 dark:border-yellow-800' },
+  LOW: { label: 'LOW', cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700' },
+  INFO: { label: 'INFO', cls: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700' },
+};
+
+function matchesAlertTap(item: FeedItem, tap: SecurityAlertTap): boolean {
+  if (tap.itemId && item.id === tap.itemId) return true;
+  if (tap.cveId) {
+    const needle = tap.cveId.toUpperCase();
+    if (item.cveIds?.some((c) => c.toUpperCase() === needle)) return true;
+    if (item.title.toUpperCase().includes(needle)) return true;
+  }
+  if (tap.link && item.link && canonicalItemUrl(item.link) === canonicalItemUrl(tap.link)) return true;
+  return false;
+}
+
 /** Feed state for the whole app, so feeds keep refreshing (and notifying) on any screen. */
 export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): SecurityFeeds {
+  const [settings, setSettings] = useState<FeedSettings>(loadFeedSettings);
   const [sources, setSources] = useState<FeedSource[]>(loadFeedSources);
   const [items, setItems] = useState<FeedItem[]>(loadFeedItems);
-  const [settings, setSettings] = useState<FeedSettings>(loadFeedSettings);
   const [refreshing, setRefreshing] = useState(false);
-  const stateRef = useRef({ sources, items });
-  stateRef.current = { sources, items };
+  const [focusedAlert, setFocusedAlert] = useState<SecurityAlertTap | null>(null);
+  const stateRef = useRef({ sources, items, settings });
+  stateRef.current = { sources, items, settings };
   const notifyRef = useRef(onNewItems);
   notifyRef.current = onNewItems;
   const busyRef = useRef(false);
 
   const runRefresh = useCallback(async (list?: FeedSource[]) => {
-    const target = list ?? stateRef.current.sources;
+    const target = (list ?? stateRef.current.sources).filter((s) => s.enabled !== false);
     if (busyRef.current || !target.length) return;
     busyRef.current = true;
     setRefreshing(true);
     try {
       const results = await fetchAllFeeds(target);
-      // Merge into the state as it is NOW: feeds removed or items marked read while the
+      // Merge into the state as it is NOW: feeds removed, disabled or marked read while the
       // refresh was running must stay that way.
       const r = mergeFeedResults(stateRef.current.sources, stateRef.current.items, results);
       setSources((prev) => {
@@ -89,7 +147,8 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
   // Refresh on start and on the chosen interval while the app is open.
   useEffect(() => {
     if (!settings.autoRefreshMinutes) return;
-    const stale = stateRef.current.sources.some(
+    const active = stateRef.current.sources.filter((s) => s.enabled !== false);
+    const stale = active.some(
       (s) => !s.lastFetchedAt || Date.now() - s.lastFetchedAt > settings.autoRefreshMinutes * 60000
     );
     if (stale && navigator.onLine) void runRefresh();
@@ -99,6 +158,54 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     return () => window.clearInterval(t);
   }, [settings.autoRefreshMinutes, runRefresh]);
 
+  // Listen for Android background security alert taps (cold start or while running).
+  useEffect(() => {
+    const handleTap = (tap: SecurityAlertTap) => {
+      setFocusedAlert(tap);
+      window.dispatchEvent(new CustomEvent('fd:open-feed-item', { detail: tap }));
+      const found = stateRef.current.items.some((i) => matchesAlertTap(i, tap));
+      if (!found && navigator.onLine) void runRefresh();
+    };
+    void consumePendingSecurityAlert().then((pending) => {
+      if (pending) handleTap(pending);
+    });
+    return subscribeSecurityAlertTap(handleTap);
+  }, [runRefresh]);
+
+  const applySettings = useCallback(
+    (nextSettings: FeedSettings, refreshIfAdded = false) => {
+      const prevSettings = stateRef.current.settings;
+      const nextSources = reconcileFeedSources(stateRef.current.sources, nextSettings);
+      const liveIds = new Set(nextSources.filter((s) => s.enabled !== false).map((s) => s.id));
+      const nextItems = stateRef.current.items.filter((i) => liveIds.has(i.feedId));
+
+      stateRef.current = { sources: nextSources, items: nextItems, settings: nextSettings };
+      setSettings(nextSettings);
+      setSources(nextSources);
+      setItems(nextItems);
+      saveFeedSettings(nextSettings);
+      saveFeedSources(nextSources);
+      saveFeedItems(nextItems);
+
+      if (nextSettings.securityAlertMode !== prevSettings.securityAlertMode) {
+        const seenIds = nextItems
+          .filter((i) => {
+            const sev = effectiveSeverity(i);
+            return sev === 'EXPLOITED' || sev === 'CRITICAL';
+          })
+          .map((i) => alertKeyOf(i));
+        if (nextSettings.securityAlertMode !== 'off') void requestNotifyPermission();
+        void syncNativeSecurityAlerts(nextSettings.securityAlertMode, seenIds);
+      }
+
+      if (refreshIfAdded && navigator.onLine) {
+        const unfetched = nextSources.filter((s) => s.enabled !== false && !s.lastFetchedAt);
+        if (unfetched.length > 0) void runRefresh(unfetched);
+      }
+    },
+    [runRefresh]
+  );
+
   const addFeed = useCallback(
     async (rawUrl: string, title = ''): Promise<string | null> => {
       let url: string;
@@ -107,13 +214,22 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
       } catch (err) {
         return err instanceof Error ? err.message : 'Enter a valid feed address.';
       }
-      if (stateRef.current.sources.some((s) => s.url === url)) return 'You already follow this feed.';
-      const feed: FeedSource = { id: `feed-${Date.now().toString(36)}`, url, title, addedAt: Date.now() };
+      if (stateRef.current.sources.some((s) => canonicalItemUrl(s.url) === canonicalItemUrl(url))) {
+        return 'You already follow this feed.';
+      }
+      const feed: FeedSource = {
+        id: `feed-${Date.now().toString(36)}`,
+        url,
+        title,
+        addedAt: Date.now(),
+        kind: 'rss',
+        enabled: true,
+      };
       const next = [...stateRef.current.sources, feed];
       setSources(next);
       saveFeedSources(next);
       stateRef.current = { ...stateRef.current, sources: next };
-      await runRefresh(next);
+      await runRefresh([feed]);
       const loaded = loadFeedSources().find((s) => s.id === feed.id);
       return loaded?.lastError ?? null;
     },
@@ -125,12 +241,36 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     const nextItems = stateRef.current.items.filter((i) => i.feedId !== id);
     // Update the ref at once so a refresh finishing before the next render cannot bring
     // this feed's items back.
-    stateRef.current = { sources: nextSources, items: nextItems };
+    stateRef.current = { ...stateRef.current, sources: nextSources, items: nextItems };
     setSources(nextSources);
     setItems(nextItems);
     saveFeedSources(nextSources);
     saveFeedItems(nextItems);
   }, []);
+
+  const setSecurityPackEnabled = useCallback(
+    (enabled: boolean) => {
+      applySettings({ ...stateRef.current.settings, securityPackEnabled: enabled }, enabled);
+    },
+    [applySettings]
+  );
+
+  const togglePackSource = useCallback(
+    (id: string, enabled: boolean) => {
+      const disabled = new Set(stateRef.current.settings.disabledPackSourceIds);
+      if (enabled) disabled.delete(id);
+      else disabled.add(id);
+      applySettings({ ...stateRef.current.settings, disabledPackSourceIds: [...disabled] }, enabled);
+    },
+    [applySettings]
+  );
+
+  const setSecurityAlertMode = useCallback(
+    (mode: SecurityAlertMode) => {
+      applySettings({ ...stateRef.current.settings, securityAlertMode: mode }, false);
+    },
+    [applySettings]
+  );
 
   const setItemsAndSave = (fn: (prev: FeedItem[]) => FeedItem[]) =>
     setItems((prev) => {
@@ -145,20 +285,23 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
     settings,
     refreshing,
     unread: items.filter((i) => !i.read).length,
+    focusedAlert,
+    clearFocusedAlert: () => setFocusedAlert(null),
     refresh: () => runRefresh(),
     addFeed,
     removeFeed,
+    setSecurityPackEnabled,
+    togglePackSource,
+    setSecurityAlertMode,
     markRead: (id, read = true) => setItemsAndSave((prev) => prev.map((i) => (i.id === id ? { ...i, read } : i))),
     markAllRead: () => setItemsAndSave((prev) => prev.map((i) => ({ ...i, read: true }))),
     setTldr: (id, tldr) => setItemsAndSave((prev) => prev.map((i) => (i.id === id ? { ...i, tldr } : i))),
-    updateSettings: (s) => {
-      setSettings(s);
-      saveFeedSettings(s);
-    },
+    updateSettings: (s) => applySettings(s, s.securityPackEnabled && !stateRef.current.settings.securityPackEnabled),
   };
 }
 
 function timeAgo(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return 'Date unknown';
   const mins = Math.round((Date.now() - ts) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins} min ago`;
@@ -179,15 +322,21 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
   const [url, setUrl] = useState('');
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [category, setCategory] = useState<'all' | FeedCategory>('all');
+  const [query, setQuery] = useState('');
   const [filterFeed, setFilterFeed] = useState<string>('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showSources, setShowSources] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [tldrMode, setTldrModeState] = useState<FeedTldrMode>(() => loadAppSettings().feedTldrMode);
   const [tldrBusy, setTldrBusy] = useState<Record<string, boolean>>({});
+  const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+
   const setTldrMode = (mode: FeedTldrMode) => {
     setTldrModeState(mode);
     saveAppSettings({ ...loadAppSettings(), feedTldrMode: mode });
   };
+
   const makeTldr = async (item: FeedItem) => {
     setTldrBusy((b) => ({ ...b, [item.id]: true }));
     try {
@@ -199,13 +348,41 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
     }
   };
 
+  // Focus and scroll to an item when the user tapped a background security alert.
+  useEffect(() => {
+    if (!feeds.focusedAlert) return;
+    const match = feeds.items.find((i) => matchesAlertTap(i, feeds.focusedAlert!));
+    if (!match) return;
+    setCategory('all');
+    setFilterFeed('all');
+    setUnreadOnly(false);
+    setQuery('');
+    setHighlightedId(match.id);
+    feeds.clearFocusedAlert();
+    window.setTimeout(() => {
+      itemRefs.current.get(match.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }, [feeds.focusedAlert, feeds.items, feeds.clearFocusedAlert]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<'all' | FeedCategory, number> = {
+      all: feeds.items.length,
+      exploited: 0,
+      vulnerabilities: 0,
+      'threat-research': 0,
+      news: 0,
+      advisories: 0,
+    };
+    for (const item of feeds.items) {
+      if (effectiveSeverity(item) === 'EXPLOITED') counts.exploited++;
+      counts[effectiveCategory(item)]++;
+    }
+    return counts;
+  }, [feeds.items]);
+
   const visible = useMemo(
-    () =>
-      feeds.items
-        .filter((i) => (filterFeed === 'all' || i.feedId === filterFeed) && (!unreadOnly || !i.read))
-        .sort((a, b) => b.publishedAt - a.publishedAt)
-        .slice(0, 150),
-    [feeds.items, filterFeed, unreadOnly]
+    () => filterFeedItems(feeds.items, { category, query, feedId: filterFeed, unreadOnly }),
+    [feeds.items, category, query, filterFeed, unreadOnly]
   );
 
   const add = async (feedUrl: string, title?: string) => {
@@ -225,8 +402,11 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
       .map((i) => `${i.title}. From ${i.feedTitle}. ${i.tldr?.lines.length ? i.tldr.lines.join(' ') : i.summary}`)
       .join('\n');
 
-  const followed = new Set(feeds.sources.map((s) => s.url));
-  const suggestions = SUGGESTED_FEEDS.filter((s) => !followed.has(s.url));
+  const followed = new Set(feeds.sources.map((s) => canonicalItemUrl(s.url)));
+  const suggestions = SUGGESTED_FEEDS.filter((s) => !followed.has(canonicalItemUrl(s.url)));
+  const enabledCount = feeds.sources.filter((s) => s.enabled !== false).length;
+  const packSources = feeds.sources.filter((s) => s.pack === 'security');
+  const customSources = feeds.sources.filter((s) => s.pack !== 'security');
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
@@ -237,7 +417,7 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
             Security Feeds
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Live advisories and news from RSS or Atom feeds you choose. Items are saved on this device.
+            Exploited flaws, critical CVEs, threat research and advisories ranked by urgency. Up to 500 items are cached offline.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -245,7 +425,7 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
           <button
             type="button"
             onClick={() => void feeds.refresh()}
-            disabled={feeds.refreshing || !isOnline || !feeds.sources.length}
+            disabled={feeds.refreshing || !isOnline || enabledCount === 0}
             className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${feeds.refreshing ? 'animate-spin' : ''}`} />
@@ -254,8 +434,52 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
         </div>
       </div>
 
-      {/* Add a feed */}
+      {feeds.focusedAlert && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-xs text-red-900 dark:text-red-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span className="truncate">
+              Alert: <strong>{feeds.focusedAlert.cveId || feeds.focusedAlert.title || 'Security advisory'}</strong>
+              {feeds.refreshing ? ' — loading latest feeds…' : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {feeds.focusedAlert.link && (
+              <button
+                type="button"
+                onClick={() => openLink(feeds.focusedAlert!.link!)}
+                className="inline-flex items-center gap-1 rounded border border-red-300 dark:border-red-800 px-2 py-1 font-medium hover:bg-red-100 dark:hover:bg-red-900/40"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Open advisory
+              </button>
+            )}
+            <button type="button" onClick={feeds.clearFocusedAlert} aria-label="Dismiss alert notice" className="p-1 opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-100">
+            <input
+              type="checkbox"
+              checked={feeds.settings.securityPackEnabled}
+              onChange={(e) => feeds.setSecurityPackEnabled(e.target.checked)}
+            />
+            Security pack ({SECURITY_PACK_SOURCES.length} sources: CISA KEV, NVD &amp; InfoSec feeds)
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowSources((v) => !v)}
+            className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline"
+          >
+            {showSources ? 'Hide' : 'Manage'} sources ({enabledCount} active)
+          </button>
+        </div>
+
         <form
           className="flex flex-col sm:flex-row gap-2"
           onSubmit={(e) => {
@@ -268,7 +492,7 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
             inputMode="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="Paste an RSS or Atom feed address"
+            placeholder="Add a custom RSS or Atom feed address"
             aria-label="Feed address"
             className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C1016] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
           />
@@ -287,7 +511,7 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
             {addError}
           </p>
         )}
-        {!isOnline && <p className="text-xs text-amber-700 dark:text-amber-400">You're offline. Saved items still show below.</p>}
+        {!isOnline && <p className="text-xs text-amber-700 dark:text-amber-400">You're offline. Saved items and offline search still work below.</p>}
         {suggestions.length > 0 && (
           <div className="flex flex-wrap gap-2">
             <span className="text-xs text-slate-500 dark:text-slate-400 py-1">Suggested:</span>
@@ -307,17 +531,9 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
         )}
       </section>
 
-      {/* Followed feeds and settings */}
       {feeds.sources.length > 0 && (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <button
-              type="button"
-              onClick={() => setShowSources((v) => !v)}
-              className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
-            >
-              {showSources ? 'Hide' : 'Manage'} {feeds.sources.length} feed{feeds.sources.length === 1 ? '' : 's'}
-            </button>
             <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
               Auto-refresh
               <select
@@ -355,48 +571,138 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
               </select>
             </label>
           </div>
+
           {showSources && (
-            <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
-              {feeds.sources.map((s) => (
-                <li key={s.id} className="flex items-start justify-between gap-3 p-3.5">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{s.title || s.url}</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 break-all">{s.url}</div>
-                    <div className={`text-[11px] mt-0.5 ${s.lastError ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                      {s.lastError ?? (s.lastFetchedAt ? `Updated ${timeAgo(s.lastFetchedAt)}` : 'Not loaded yet')}
-                    </div>
+            <div className="space-y-3">
+              {packSources.length > 0 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922] overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Security pack sources ({packSources.filter((s) => s.enabled !== false).length} of {packSources.length} on)
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => feeds.removeFeed(s.id)}
-                    aria-label={`Remove ${s.title || s.url}`}
-                    className="p-1.5 rounded text-slate-400 hover:text-red-600"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                  <ul className="divide-y divide-slate-200 dark:divide-slate-800 max-h-80 overflow-y-auto">
+                    {packSources.map((s) => {
+                      const isOn = s.enabled !== false;
+                      return (
+                        <li key={s.id} className="flex items-start justify-between gap-3 p-3">
+                          <label className="flex items-start gap-2.5 min-w-0 cursor-pointer flex-1">
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              checked={isOn}
+                              onChange={(e) => feeds.togglePackSource(s.id, e.target.checked)}
+                            />
+                            <span className="min-w-0">
+                              <span className="block text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{s.title}</span>
+                              <span className="block text-[11px] text-slate-500 dark:text-slate-400 break-all">{s.url}</span>
+                              <span
+                                className={`block text-[11px] mt-0.5 ${
+                                  s.lastError ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {!isOn
+                                  ? 'Turned off'
+                                  : (s.lastError ?? (s.lastFetchedAt ? `Updated ${timeAgo(s.lastFetchedAt)}` : 'Not loaded yet'))}
+                              </span>
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {customSources.length > 0 && (
+                <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131922]">
+                  {customSources.map((s) => (
+                    <li key={s.id} className="flex items-start justify-between gap-3 p-3.5">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{s.title || s.url}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 break-all">{s.url}</div>
+                        <div className={`text-[11px] mt-0.5 ${s.lastError ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                          {s.lastError ?? (s.lastFetchedAt ? `Updated ${timeAgo(s.lastFetchedAt)}` : 'Not loaded yet')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => feeds.removeFeed(s.id)}
+                        aria-label={`Remove ${s.title || s.url}`}
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </section>
       )}
 
-      {/* Items */}
-      {feeds.sources.length > 0 && (
+      {(feeds.sources.length > 0 || feeds.items.length > 0) && (
         <section className="space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search offline by CVE ID, title, summary or source…"
+              aria-label="Search security feed items"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131922] pl-9 pr-9 py-2 text-sm text-slate-900 dark:text-slate-100"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Feed categories">
+            {FEED_CATEGORIES.map((c) => {
+              const active = category === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategory(c.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? c.id === 'exploited'
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131922] text-slate-700 dark:text-slate-200 hover:border-blue-500'
+                  }`}
+                >
+                  <span>{c.label}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">{categoryCounts[c.id]}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <select
               value={filterFeed}
               onChange={(e) => setFilterFeed(e.target.value)}
               aria-label="Show feed"
-              className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C1016] px-2 py-1.5 text-slate-700 dark:text-slate-200"
+              className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C1016] px-2 py-1.5 text-slate-700 dark:text-slate-200 max-w-xs"
             >
-              <option value="all">All feeds</option>
-              {feeds.sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.title || s.url}
-                </option>
-              ))}
+              <option value="all">All sources</option>
+              {feeds.sources
+                .filter((s) => s.enabled !== false)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title || s.url}
+                  </option>
+                ))}
             </select>
             <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
               <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
@@ -407,93 +713,109 @@ export function FeedsView({ feeds, isOnline }: { feeds: SecurityFeeds; isOnline:
                 Mark all read
               </button>
             )}
+            <span className="ml-auto font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">{visible.length} shown</span>
           </div>
 
           {visible.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">
-              {feeds.refreshing ? 'Loading feeds…' : 'No items to show yet.'}
+              {feeds.refreshing ? 'Loading feeds…' : query.trim() || category !== 'all' ? 'No matching items.' : 'No items to show yet.'}
             </p>
           ) : (
             <ul className="space-y-3">
-              {visible.map((item) => (
-                <li
-                  key={item.id}
-                  data-speak-root
-                  className={`rounded-xl border p-4 space-y-1.5 ${
-                    item.read
-                      ? 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-[#131922]/60'
-                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131922]'
-                  }`}
-                >
-                  <div data-no-speak className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    {!item.read && <span className="h-1.5 w-1.5 rounded-full bg-blue-600" aria-label="Unread" />}
-                    <span className="font-medium text-slate-700 dark:text-slate-300">{item.feedTitle}</span>
-                    <span>·</span>
-                    <span>{timeAgo(item.publishedAt)}</span>
-                  </div>
-                  <h3 className="text-[15px] font-semibold leading-snug text-slate-900 dark:text-slate-100">{item.title}</h3>
-                  {item.summary && !item.tldr && (
-                    <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{item.summary}</p>
-                  )}
-                  {item.tldr && (
-                    <div className="rounded-lg border border-violet-200 dark:border-violet-900/60 bg-violet-50/60 dark:bg-violet-950/20 p-3 space-y-1.5">
-                      <div data-no-speak className="text-[11px] font-medium text-violet-700 dark:text-violet-300">{tldrLabel(item.tldr)}</div>
-                      <ul className="list-disc pl-5 space-y-1 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-                        {item.tldr.lines.map((l, n) => (
-                          <li key={n}>{l}</li>
-                        ))}
-                      </ul>
-                      {item.tldr.note && (
-                        <div data-no-speak className="text-[11px] text-slate-500 dark:text-slate-400">{item.tldr.note}</div>
-                      )}
+              {visible.map((item) => {
+                const sev = effectiveSeverity(item);
+                const badge = SEVERITY_BADGE[sev];
+                const isHighlighted = highlightedId === item.id;
+                return (
+                  <li
+                    key={item.id}
+                    ref={(el) => {
+                      if (el) itemRefs.current.set(item.id, el);
+                      else itemRefs.current.delete(item.id);
+                    }}
+                    data-speak-root
+                    className={`rounded-xl border p-4 space-y-1.5 ${
+                      isHighlighted
+                        ? 'border-red-500 ring-2 ring-red-500/30 bg-white dark:bg-[#131922]'
+                        : item.read
+                          ? 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-[#131922]/60'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131922]'
+                    }`}
+                  >
+                    <div data-no-speak className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {!item.read && <span className="h-1.5 w-1.5 rounded-full bg-blue-600" aria-label="Unread" />}
+                      <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${badge.cls}`}>
+                        {badge.label}
+                        {item.cvssScore !== undefined ? ` ${item.cvssScore.toFixed(1)}` : ''}
+                      </span>
+                      <span className="font-medium text-slate-700 dark:text-slate-300">{item.feedTitle}</span>
+                      <span>·</span>
+                      <span>{timeAgo(item.publishedAt)}</span>
                     </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <ListenButton text={() => {
-                      feeds.markRead(item.id);
-                      return feedItemSpeech(item);
-                    }} />
-                    <button
-                      type="button"
-                      onClick={() => void makeTldr(item)}
-                      disabled={!!tldrBusy[item.id]}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-violet-500 disabled:opacity-60"
-                    >
-                      {tldrBusy[item.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      {tldrBusy[item.id] ? 'Making TL;DR…' : item.tldr ? 'Redo TL;DR' : 'TL;DR'}
-                    </button>
+                    <h3 className="text-[15px] font-semibold leading-snug text-slate-900 dark:text-slate-100">{item.title}</h3>
+                    {item.summary && !item.tldr && (
+                      <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{item.summary}</p>
+                    )}
                     {item.tldr && (
+                      <div className="rounded-lg border border-violet-200 dark:border-violet-900/60 bg-violet-50/60 dark:bg-violet-950/20 p-3 space-y-1.5">
+                        <div data-no-speak className="text-[11px] font-medium text-violet-700 dark:text-violet-300">{tldrLabel(item.tldr)}</div>
+                        <ul className="list-disc pl-5 space-y-1 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                          {item.tldr.lines.map((l, n) => (
+                            <li key={n}>{l}</li>
+                          ))}
+                        </ul>
+                        {item.tldr.note && <div data-no-speak className="text-[11px] text-slate-500 dark:text-slate-400">{item.tldr.note}</div>}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <ListenButton
+                        text={() => {
+                          feeds.markRead(item.id);
+                          return feedItemSpeech(item);
+                        }}
+                      />
                       <button
                         type="button"
-                        onClick={() => feeds.setTldr(item.id, undefined)}
+                        onClick={() => void makeTldr(item)}
+                        disabled={!!tldrBusy[item.id]}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-violet-500 disabled:opacity-60"
+                      >
+                        {tldrBusy[item.id] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                        {tldrBusy[item.id] ? 'Making TL;DR…' : item.tldr ? 'Redo TL;DR' : 'TL;DR'}
+                      </button>
+                      {item.tldr && (
+                        <button
+                          type="button"
+                          onClick={() => feeds.setTldr(item.id, undefined)}
+                          className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                        >
+                          Show summary
+                        </button>
+                      )}
+                      {item.link && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            feeds.markRead(item.id);
+                            openLink(item.link);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Open article
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => feeds.markRead(item.id, !item.read)}
                         className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                       >
-                        Show summary
+                        Mark {item.read ? 'unread' : 'read'}
                       </button>
-                    )}
-                    {item.link && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          feeds.markRead(item.id);
-                          openLink(item.link);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open article
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => feeds.markRead(item.id, !item.read)}
-                      className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                    >
-                      Mark {item.read ? 'unread' : 'read'}
-                    </button>
-                  </div>
-                </li>
-              ))}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

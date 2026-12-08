@@ -36,6 +36,14 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
     a: 'Tap TL;DR on any feed item. The app fetches the article and gives three short lines. With a key and the TL;DR setting on AI, the AI writes them from the article text only. Offline, without a key, or with the setting on "This device only", the app picks the article\'s own three most useful sentences. The label says which was used. Listen reads the TL;DR when there is one.',
   },
   {
+    q: 'How do background security alerts work, and what about battery?',
+    a: 'On Android, Settings > Security feeds > Background security alerts checks only CISA KEV (and recent NVD critical CVEs if you pick KEV + critical) about every 30 minutes when the phone has a connection, even with the app closed. Turning alerts on marks current items as seen so old ones never fire, and at most 5 alerts are posted per check with exploited items first. The check uses Android WorkManager and very little battery, though aggressive battery savers can delay checks — set Battery use to Unrestricted in Android Settings if alerts arrive late.',
+  },
+  {
+    q: 'Can I make quiz questions without a key or a connection?',
+    a: 'Yes. On the Quizzes page, "+5 from the book (offline)" picks questions from the book\'s own text on this device, for any book in your library. Each answer quotes the sentence it came from. "Generate +5 Questions" uses AI when you are online with a key, and falls back to the book itself otherwise. Books added offline get 10 questions straight away.',
+  },
+  {
     q: 'How do I pin or unpin items on the bottom bar?',
     a: 'On a phone, tap More on the bottom bar and use Pin or Unpin next to any page or document. Settings > Bottom bar also lets you reorder them. The bar holds five items plus More.',
   },

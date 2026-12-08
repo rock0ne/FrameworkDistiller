@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   ExternalLink,
   Loader2,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Flashcard, MistakeRecord, QuizQuestion, StudyDocument } from '../types';
 import { safeFetchJson, sampleSectionsForApi } from '../lib/api';
+import { buildOfflineQuiz } from '../lib/offlineQuiz';
 
 interface QuizViewProps {
   documents: StudyDocument[];
@@ -46,6 +48,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [finished, setFinished] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
     setScopeDocId(initialDocumentId);
@@ -111,12 +114,41 @@ export const QuizView: React.FC<QuizViewProps> = ({
     }
   };
 
+  // 1.0.7: questions picked from the book's own text, on this device, with no AI or network.
+  // With "all" in scope, the book with the fewest questions gets them.
+  const offlineTarget = (): StudyDocument | undefined => {
+    if (scopeDocId !== 'all') return docMap.get(scopeDocId);
+    const countFor = (id: string) => quizzes.filter((q) => q.documentId === id).length;
+    return [...documents].sort((a, b) => countFor(a.id) - countFor(b.id))[0];
+  };
+
+  const handleGenerateOffline = (note?: string) => {
+    const targetDoc = offlineTarget();
+    if (!targetDoc) return;
+    const created = buildOfflineQuiz(targetDoc, {
+      count: 5,
+      existing: quizzes.filter((q) => q.documentId === targetDoc.id),
+    });
+    if (created.length > 0) {
+      onAddQuizzes(created);
+      setFinished(false);
+      setError(note ?? null);
+      setInfo(`Added ${created.length} question${created.length === 1 ? '' : 's'} from ${targetDoc.shortCode}, picked from the book on this device.`);
+    } else {
+      setInfo(null);
+      setError(
+        `${note ? `${note} ` : ''}No new questions could be picked from ${targetDoc.shortCode}: the book has too little readable text, or every question it can make is already in your quiz.`
+      );
+    }
+  };
+
   const handleGenerateMore = async () => {
     const targetDoc =
       scopeDocId !== 'all' ? docMap.get(scopeDocId) : documents[0];
     if (!targetDoc) return;
+    setInfo(null);
     if (!isOnline) {
-      setError('Generating new AI quiz questions requires an internet connection.');
+      handleGenerateOffline();
       return;
     }
     setError(null);
@@ -185,7 +217,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
         setFinished(false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Quiz generation failed.');
+      // No key, no AI, or the AI failed: make the questions from the book instead.
+      const why = err instanceof Error ? err.message : 'AI quiz generation failed.';
+      handleGenerateOffline(`${why.replace(/^API_KEY_INVALID:\s*/, '')} Used the book's own text instead.`);
     } finally {
       setGenerating(false);
     }
@@ -228,15 +262,34 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
           <button
             type="button"
-            disabled={generating || !isOnline || documents.length === 0}
+            disabled={generating || documents.length === 0}
             onClick={handleGenerateMore}
+            title={isOnline ? 'AI writes 5 questions; without a key it uses the book itself' : 'Offline: picks 5 questions from the book itself'}
             className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
           >
             {generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            Generate +5 Questions
+            {isOnline ? 'Generate +5 Questions (AI)' : 'Generate +5 Questions (offline)'}
+          </button>
+          <button
+            type="button"
+            disabled={generating || documents.length === 0}
+            onClick={() => {
+              setInfo(null);
+              handleGenerateOffline();
+            }}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131922] px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-blue-500 disabled:opacity-50 whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            +5 from the book (offline)
           </button>
         </div>
       </div>
+
+      {info && (
+        <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-200">
+          {info}
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-200">
@@ -252,7 +305,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             No quiz questions generated for this document yet
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Click “Generate +5 Questions” above to create source-pinned scenario checks.
+            Click “Generate +5 Questions” for AI questions, or “+5 from the book (offline)” to pick questions from the book itself with no key or connection.
           </p>
         </div>
       ) : finished ? (
