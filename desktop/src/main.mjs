@@ -356,6 +356,24 @@ ipcMain.handle('key:skip', () => {
 
 ipcMain.handle('app:show', () => showMainWindow());
 
+// ---------- 1.1.0: sync token and passphrase, encrypted with Windows DPAPI ----------
+const SECRET_NAMES = new Set(['fd.sync.token', 'fd.sync.passphrase']);
+ipcMain.handle('secret:get', (_e, name) => {
+  if (!SECRET_NAMES.has(name)) return null;
+  return decrypt(readConfig().secrets?.[name]) || null;
+});
+ipcMain.handle('secret:set', (_e, name, value) => {
+  if (!SECRET_NAMES.has(name) || typeof value !== 'string') throw new Error('Unknown secret');
+  const cfg = readConfig();
+  cfg.secrets = { ...(cfg.secrets || {}), [name]: encrypt(value) };
+  writeConfig(cfg);
+});
+ipcMain.handle('secret:remove', (_e, name) => {
+  const cfg = readConfig();
+  if (cfg.secrets) delete cfg.secrets[name];
+  writeConfig(cfg);
+});
+
 app.on('second-instance', () => showMainWindow());
 app.on('before-quit', () => {
   quitting = true;

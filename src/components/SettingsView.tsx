@@ -12,6 +12,7 @@ import { PAGE_META, pageMeta } from './navMeta';
 import type { SecurityFeeds } from './FeedsView';
 import { SECURITY_PACK_SOURCES } from '../lib/feeds';
 import type { SecurityAlertMode } from '../lib/feeds';
+import { SyncSettings } from './SyncSettings';
 
 export interface PinnableDoc {
   id: string;
@@ -98,6 +99,8 @@ export function SettingsView({ pins, onPinsChange, documents, darkMode, onDarkMo
         </button>
         {keyMessage && <p className="text-xs text-amber-700 dark:text-amber-400">{keyMessage}</p>}
       </section>
+
+      <SyncSettings />
 
       <section className={card}>
         <h2 className={h2}>Bottom bar (phone)</h2>

@@ -70,6 +70,7 @@ import { FeedsView, useSecurityFeeds } from './components/FeedsView';
 import { SelectionListen } from './components/ListenButton';
 import { fetchFeed, loadFeedSettings } from './lib/feeds';
 import { phonePlayback } from './lib/phonePlayback';
+import { useCloudSync } from './hooks/useCloudSync';
 import {
   DESKTOP_ALERT_INTERVAL_MS,
   deliverDesktopAlertTap,
@@ -303,6 +304,38 @@ export default function App() {
     };
   }, []);
 
+  // 1.1.0: cloud sync through the user's own private GitHub repo.
+  const snapshotRef = useRef<AppDatabaseSnapshot | null>(null);
+  const applySyncedSnapshot = useCallback((snap: AppDatabaseSnapshot) => {
+    setDocuments(snap.documents);
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setFlashcards(snap.flashcards);
+    setQuizzes(snap.quizzes);
+    setMistakes(snap.mistakes ?? []);
+    setSelfRegLogs(snap.selfRegLogs ?? []);
+    setDistractionChains(snap.distractionChains ?? []);
+    setParkingLot(snap.parkingLot ?? []);
+    setAlertRules(snap.alertRules ?? []);
+    setNotifications(snap.notifications ?? []);
+    if (snap.dailyGoal) setDailyGoal(snap.dailyGoal);
+    setDailyStudyLogs(snap.dailyStudyLogs ?? []);
+    setFeynmanLogs(snap.feynmanLogs ?? []);
+    setDiagnostic(snap.diagnostic ?? null);
+  }, []);
+  // A new object whenever any part of the library changes.
+  const libraryVersion = useMemo(
+    () => ({}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [documents, nodes, edges, flashcards, quizzes, mistakes, selfRegLogs, distractionChains, parkingLot, alertRules, notifications, dailyGoal, dailyStudyLogs, feynmanLogs, diagnostic],
+  );
+  useCloudSync({
+    hydrated,
+    snapshot: () => snapshotRef.current,
+    apply: applySyncedSnapshot,
+    changeToken: libraryVersion,
+  });
+
   // Persist every change automatically to IndexedDB
   useEffect(() => {
     if (!hydrated) return;
@@ -325,6 +358,7 @@ export default function App() {
       feynmanLogs,
       diagnostic,
     };
+    snapshotRef.current = snapshot;
     const timer = window.setTimeout(() => {
       saveWorkspaceSnapshot(snapshot);
     }, 180);

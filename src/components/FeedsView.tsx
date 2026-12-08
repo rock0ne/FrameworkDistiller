@@ -123,6 +123,24 @@ export function useSecurityFeeds(onNewItems: (items: FeedItem[]) => void): Secur
   notifyRef.current = onNewItems;
   const busyRef = useRef(false);
 
+  // 1.1.0: cloud sync brought in feed settings or your own feeds from another device.
+  useEffect(() => {
+    const reload = () => {
+      const nextSettings = loadFeedSettings();
+      const nextSources = loadFeedSources();
+      const live = new Set(nextSources.filter((s) => s.enabled !== false).map((s) => s.id));
+      setSettings(nextSettings);
+      setSources(nextSources);
+      setItems((prev) => {
+        const next = prev.filter((i) => live.has(i.feedId));
+        if (next.length !== prev.length) saveFeedItems(next);
+        return next;
+      });
+    };
+    window.addEventListener('fd:feeds-synced', reload);
+    return () => window.removeEventListener('fd:feeds-synced', reload);
+  }, []);
+
   const runRefresh = useCallback(async (list?: FeedSource[]) => {
     const target = (list ?? stateRef.current.sources).filter((s) => s.enabled !== false);
     if (busyRef.current || !target.length) return;

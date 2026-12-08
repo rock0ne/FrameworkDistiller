@@ -6,6 +6,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('distillerApp', {
   openKeySettings: () => ipcRenderer.invoke('key:open'),
   showWindow: () => ipcRenderer.invoke('app:show'),
+  // 1.1.0: only the sync token and passphrase; the main process refuses any other name.
+  secretGet: (name) => ipcRenderer.invoke('secret:get', name),
+  secretSet: (name, value) => ipcRenderer.invoke('secret:set', name, value),
+  secretRemove: (name) => ipcRenderer.invoke('secret:remove', name),
   onTogglePlayback: (fn) => {
     const handler = () => fn();
     ipcRenderer.on('media:toggle', handler);
