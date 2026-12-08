@@ -70,7 +70,7 @@ import { FeedsView, useSecurityFeeds } from './components/FeedsView';
 import { SelectionListen } from './components/ListenButton';
 import { fetchFeed, loadFeedSettings } from './lib/feeds';
 import { phonePlayback } from './lib/phonePlayback';
-import { useCloudSync } from './hooks/useCloudSync';
+import { useCloudSync } from '@edition';
 import type { CveSolution } from './lib/cveSolution';
 import {
   DESKTOP_ALERT_INTERVAL_MS,

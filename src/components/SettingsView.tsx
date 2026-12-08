@@ -12,7 +12,7 @@ import { PAGE_META, pageMeta } from './navMeta';
 import type { SecurityFeeds } from './FeedsView';
 import { SECURITY_PACK_SOURCES } from '../lib/feeds';
 import type { SecurityAlertMode } from '../lib/feeds';
-import { SyncSettings } from './SyncSettings';
+import { SyncSettings } from '@edition';
 
 export interface PinnableDoc {
   id: string;

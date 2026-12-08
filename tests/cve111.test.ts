@@ -11,7 +11,6 @@ import {
   solutionText,
   gatherCveFacts,
 } from '../src/lib/cveSolution.ts';
-import { toSyncItems, fromSyncItems } from '../src/lib/sync/records.ts';
 
 const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
@@ -151,14 +150,8 @@ test('cve: when the AI fails or has no key, the solution comes from the record a
   await assert.rejects(buildCveSolution({ ...kevItem, title: 'no id', cveIds: [] }, { online: false, useAi: false }), /no CVE ID/);
 });
 
-test('cve: saved solutions travel with sync and can be searched as text', async () => {
+test('cve: saved solutions can be read as text', async () => {
   const s = offlineSolution(await gatherCveFacts(kevItem, { online: true, fetchText: async () => NVD }), 1);
-  const snap = { documents: [], nodes: [], edges: [], flashcards: [], quizzes: [], mistakes: [], selfRegLogs: [], distractionChains: [], diagnostic: null };
-  const data = { snapshot: { ...snap, cveSolutions: [s] } as never, feedSettings: null, feedSources: null };
-  const items = toSyncItems(data);
-  assert.ok(items.some((i) => i.col === 'cveSolutions' && i.id === 'CVE-2026-1234'));
-  const back = fromSyncItems(items, { ...data, snapshot: { ...snap, cveSolutions: [] } as never });
-  assert.equal(back.snapshot.cveSolutions?.[0].cveId, 'CVE-2026-1234');
   assert.match(solutionText(s), /Fixed versions:\n- acme gateway/);
 });
 

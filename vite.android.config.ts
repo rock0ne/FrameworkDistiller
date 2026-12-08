@@ -12,6 +12,10 @@ const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'desktop/p
 
 let outDir: string | undefined;
 
+// FD_EDITION=private builds the owner-only edition with sign-in and sync; anything else is the free public edition.
+const editionFile = path.resolve(__dirname, process.env.FD_EDITION === 'private' ? 'src/edition.private.ts' : 'src/edition.public.ts');
+
+
 const shim = (f: string) => path.resolve(__dirname, 'mobile/shims', f);
 
 export default defineConfig({
@@ -51,6 +55,7 @@ export default defineConfig({
       { find: /^(node:)?crypto$/, replacement: shim('crypto.ts') },
       { find: /^(node:)?dns$/, replacement: shim('dns.ts') },
       { find: /^mammoth$/, replacement: path.resolve(__dirname, 'node_modules/mammoth/mammoth.browser.js') },
+      { find: /^@edition$/, replacement: editionFile },
       { find: '@', replacement: path.resolve(__dirname, '.') },
     ],
   },

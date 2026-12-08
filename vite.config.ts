@@ -8,6 +8,10 @@ import {VitePWA} from 'vite-plugin-pwa';
 // The app version shown in Settings comes from the desktop package (kept in step with Android).
 const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'desktop/package.json'), 'utf8')).version;
 
+
+// FD_EDITION=private builds the owner-only edition with sign-in and sync; anything else is the free public edition.
+const editionFile = path.resolve(__dirname, process.env.FD_EDITION === 'private' ? 'src/edition.private.ts' : 'src/edition.public.ts');
+
 export default defineConfig(() => {
   return {
     define: { __APP_VERSION__: JSON.stringify(appVersion) },
@@ -109,6 +113,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
+        '@edition': editionFile,
         '@': path.resolve(__dirname, '.'),
       },
     },
